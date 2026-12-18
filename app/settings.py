@@ -1,14 +1,16 @@
 """User preferences; OAuth secrets are handled separately by libsecret."""
 
 import json
+import math
 import os
+import time
 from pathlib import Path
 
 import bands
 import card
 from connection import normalize
 from gi.repository import GLib
-from i18n import tr
+from i18n import LANGUAGES, tr
 from panel import Gtk
 
 ROOT = Path(GLib.get_user_config_dir())
@@ -27,16 +29,69 @@ SOURCE_NAMES = {
 }
 
 
+def _finite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # Integers too large for a float, e.g. 10**400 in settings.json.
+        return False
+
+
 def read_config():
+    """Preferences from disk, with every field type-checked.
+
+    A truncated, hand-edited or hostile settings.json must never crash
+    startup, painting or the dialog: wrongly typed or out-of-range values
+    are dropped and the default applies instead.
+    """
     try:
         data = json.loads(PREF.read_text())
-        if not isinstance(data, dict):
-            return {}
-        if data.get("site"):
-            data["site"] = normalize(data["site"])
-        return data
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    pref = {}
+    site = data.get("site")
+    if isinstance(site, str) and site:
+        try:
+            pref["site"] = normalize(site)
+        except ValueError:
+            pass
+    label = data.get("label")
+    if isinstance(label, str):
+        pref["label"] = label[:64]
+    if data.get("language") in ("system", *LANGUAGES):
+        pref["language"] = data["language"]
+    if data.get("threshold_source") in bands.SOURCES:
+        pref["threshold_source"] = data["threshold_source"]
+    for key in ("mgdl", "pinned", "visible"):
+        if isinstance(data.get(key), bool):
+            pref[key] = data[key]
+    hours = data.get("hours")
+    if type(hours) is int and hours in card.HOURS:
+        pref["hours"] = hours
+    for key in ("x", "y"):
+        if _finite(data.get(key)):
+            pref[key] = data[key]
+    for key in ("low", "high"):
+        value = data.get(key)
+        if type(value) is int and bands.RANGE[0] <= value <= bands.RANGE[1]:
+            pref[key] = value
+    thresholds = data.get("thresholds")
+    # targetLow/targetHigh are legitimately null when the server reports no
+    # personal target; only genuinely malformed values reject the cache.
+    if (
+        isinstance(thresholds, dict)
+        and thresholds
+        and all(value is None or _finite(value) for value in thresholds.values())
+    ):
+        pref["thresholds"] = thresholds
+    synced = data.get("thresholds_time")
+    if _finite(synced) and 0 < synced < time.time() + 86400:
+        pref["thresholds_time"] = synced
+    return pref
 
 
 def applied_line(pref):
@@ -53,7 +108,11 @@ def applied_line(pref):
     if applied["server"]:
         when = pref.get("thresholds_time")
         if when:
-            line += " · " + tr("Synced") + " " + card.clock(when)
+            try:
+                line += " · " + tr("Synced") + " " + card.clock(when)
+            except (OverflowError, OSError, ValueError):
+                # An unrepresentable timestamp must not break the dialog.
+                pass
     else:
         line += " · " + tr("Not synced")
     return line
@@ -74,15 +133,17 @@ def configure(parent, pref):
         placeholder_text="https://nocturne.example.org",
         activates_default=True,
     )
-    url.set_text(pref.get("site", ""))
+    site = pref.get("site")
+    url.set_text(site if isinstance(site, str) else "")
     label = Gtk.Entry(
         max_length=12, placeholder_text="Nocturne", activates_default=True
     )
-    label.set_text(pref.get("label", ""))
+    name = pref.get("label")
+    label.set_text(name if isinstance(name, str) else "")
     units = Gtk.ComboBoxText()
-    for name in ("mmol/L", "mg/dL"):
-        units.append_text(tr(name))
-    units.set_active(int(pref.get("mgdl", False)))
+    for unit in ("mmol/L", "mg/dL"):
+        units.append_text(tr(unit))
+    units.set_active(1 if pref.get("mgdl") is True else 0)
     language = Gtk.ComboBoxText()
     for code, display in [
         ("system", tr("Follow Ubuntu")),
@@ -90,19 +151,23 @@ def configure(parent, pref):
         ("ru", "Русский"),
     ]:
         language.append(code, display)
-    if not language.set_active_id(pref.get("language", "system")):
+    choice = pref.get("language")
+    if not language.set_active_id(choice if isinstance(choice, str) else "system"):
         language.set_active_id("system")
     period = Gtk.ComboBoxText()
     for hours in card.HOURS:
         period.append(str(hours), tr(f"{hours} hours" if hours > 1 else "1 hour"))
-    period.set_active(card.HOURS.index(pref.get("hours") or 2))
+    hours = pref.get("hours")
+    period.set_active(
+        card.HOURS.index(hours) if type(hours) is int and hours in card.HOURS else 1
+    )
     source = Gtk.ComboBoxText()
     for code in bands.SOURCES:
         source.append(code, tr(SOURCE_NAMES[code]))
-    source.set_active_id(pref.get("threshold_source") or "nocturne")
+    chosen = pref.get("threshold_source")
+    source.set_active_id(chosen if chosen in bands.SOURCES else "nocturne")
     # Manual bounds stay canonical in mg/dL across repeated unit toggles.
     saved = list(bands.custom(pref))
-    bounds = list(saved)
     spins = [Gtk.SpinButton(), Gtk.SpinButton()]
     changing = False
 
@@ -119,7 +184,9 @@ def configure(parent, pref):
         changing = False
 
     def change_units(combo):
-        show(bounds if source.get_active_id() == "custom" else display())
+        # Show what would be saved: `saved` follows the spin edits, so the
+        # displayed value and the dialog result cannot diverge.
+        show(saved if source.get_active_id() == "custom" else display())
         custom_changed()
 
     def display():

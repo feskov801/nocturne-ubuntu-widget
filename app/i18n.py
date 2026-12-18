@@ -14,6 +14,10 @@ LANGUAGES = ("en", "ru")
 def resolve_language(choice="system"):
     if choice in LANGUAGES:
         return choice
+    if choice != "system":
+        # An unknown explicit choice means English, not the desktop
+        # language: only "system" follows the locale.
+        return "en"
     for language in GLib.get_language_names():
         code = language.lower().split("_")[0].split("-")[0].split(".")[0]
         if code in LANGUAGES:

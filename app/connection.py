@@ -1,6 +1,7 @@
 """Nocturne OAuth device flow. Tokens stay in the user's login keyring."""
 
 import json
+import math
 import re
 import threading
 import time
@@ -50,6 +51,34 @@ def normalize(raw):
     return "https://" + host + (f":{u.port}" if u.port and u.port != 443 else "")
 
 
+def sanitize(info):
+    """Keep only credential fields that can actually drive the auth flow.
+
+    A record missing the expiry (or with values of the wrong type) would
+    otherwise raise inside `authorized()` forever, so partial token data is
+    dropped and only the client id survives — that leads back to sign-in
+    instead of a permanent "Invalid data" state.
+    """
+    if not isinstance(info, dict):
+        return {}
+    out = {}
+    cid = info.get("client")
+    if isinstance(cid, str) and cid:
+        out["client"] = cid
+    access, refresh, until = info.get("access"), info.get("refresh"), info.get("until")
+    if (
+        isinstance(access, str)
+        and access
+        and isinstance(refresh, str)
+        and refresh
+        and isinstance(until, (int, float))
+        and not isinstance(until, bool)
+        and math.isfinite(until)
+    ):
+        out.update(access=access, refresh=refresh, until=float(until))
+    return out
+
+
 class AuthError(Exception):
     pass
 
@@ -63,11 +92,18 @@ class Client:
     def __init__(self, site):
         self.site = normalize(site)
         self.attr = {"origin": self.site}
-        self.lock = threading.Lock()
+        # Re-entrant: the credential read/refresh/write transaction nests
+        # load() and save() while holding it, so two worker threads can never
+        # spend the same refresh token or overwrite fresher credentials.
+        self.lock = threading.RLock()
         self.forgotten = False
 
     def forget(self):
         with self.lock:
+            # Legacy first: if that clear fails, the published entry still
+            # holds the credentials and nothing is lost. Both schemas go, so
+            # a later start cannot resurrect the server from the old record.
+            Secret.password_clear_sync(LEGACY, self.attr, None)
             Secret.password_clear_sync(SCHEMA, self.attr, None)
             self.forgotten = True
 
@@ -94,17 +130,31 @@ class Client:
             return json.loads(data)
 
     def load(self):
-        data = Secret.password_lookup_sync(SCHEMA, self.attr, None)
-        if not data:
+        with self.lock:
+            raw = Secret.password_lookup_sync(SCHEMA, self.attr, None)
             try:
-                legacy = Secret.password_lookup_sync(LEGACY, self.attr, None)
-                info = json.loads(legacy) if legacy else None
-                if isinstance(info, dict) and info.get("client"):
-                    self.save(info)
-                    data = json.dumps(info)
-            except (GLib.Error, ValueError, TypeError, AuthError):
-                pass
-        return json.loads(data or "{}")
+                info = sanitize(json.loads(raw)) if raw else {}
+            except (ValueError, TypeError):
+                info = {}
+            if not info:
+                # Nothing usable in the published schema: try the record the
+                # first development build left behind, and publish it only if
+                # it survives validation.
+                try:
+                    legacy = Secret.password_lookup_sync(LEGACY, self.attr, None)
+                    migrated = sanitize(json.loads(legacy)) if legacy else {}
+                except (GLib.Error, ValueError, TypeError):
+                    migrated = {}
+                if migrated.get("client"):
+                    self.save(migrated)
+                    info = migrated
+                    try:
+                        # Migration is one-way: once the published entry holds
+                        # the record, the old one must not outlive a Forget.
+                        Secret.password_clear_sync(LEGACY, self.attr, None)
+                    except GLib.Error:
+                        pass
+            return info
 
     def save(self, info):
         # A concurrent token refresh must not restore a forgotten server.
@@ -122,13 +172,34 @@ class Client:
                 raise AuthError(tr("Could not save credentials"))
 
     def store_tokens(self, cid, res, old_refresh=None):
-        if res.get("scope") and set(res["scope"].split()) != {SCOPE}:
-            raise AuthError(tr("Check permissions"))
+        if not isinstance(res, dict):
+            raise AuthError(tr("Invalid data"))
+        if "scope" in res:
+            # A present scope must be the one requested: an explicit empty
+            # or non-string value is not a silent pass.
+            scope = res["scope"]
+            if not isinstance(scope, str) or set(scope.split()) != {SCOPE}:
+                raise AuthError(tr("Check permissions"))
+        access = res.get("access_token")
+        refresh = res.get("refresh_token") or old_refresh
+        if (
+            not isinstance(cid, str)
+            or not cid
+            or not isinstance(access, str)
+            or not access
+            or not isinstance(refresh, str)
+            or not refresh
+        ):
+            raise AuthError(tr("Invalid data"))
+        try:
+            until = time.time() + int(res.get("expires_in", 3600))
+        except (TypeError, ValueError, OverflowError):
+            until = time.time() + 3600
         info = {
             "client": cid,
-            "access": res["access_token"],
-            "refresh": res.get("refresh_token") or old_refresh,
-            "until": time.time() + int(res.get("expires_in", 3600)),
+            "access": access,
+            "refresh": refresh,
+            "until": until,
         }
         self.save(info)
         return info
@@ -139,33 +210,54 @@ class Client:
         `send` performs the request with the token. Any path works with the
         same glucose.read scope; no extra permission is ever requested.
         """
+        if self.forgotten:
+            raise AuthError(tr("Sign in again"))
         info = self.load()
         if not info.get("access"):
             raise AuthError(tr("Sign in to Nocturne"))
         for attempt in range(2):
             if attempt or info["until"] < time.time() + 90:
-                if not info.get("refresh"):
-                    raise AuthError(tr("Sign in again"))
-                try:
-                    res = self.request(
-                        "/api/oauth/token",
-                        {
-                            "grant_type": "refresh_token",
-                            "client_id": info["client"],
-                            "refresh_token": info["refresh"],
-                        },
-                    )
-                except urllib.error.HTTPError as e:
-                    if e.code in (400, 401, 403):
-                        raise AuthError(tr("Sign in again")) from None
-                    raise
-                info = self.store_tokens(info["client"], res, info["refresh"])
+                info = self.renew(info, force=bool(attempt))
             try:
                 return send(info["access"])
             except urllib.error.HTTPError as e:
                 if e.code not in (401, 403):
                     raise
         raise AuthError(tr("Check glucose access"))
+
+    def renew(self, info, force=False):
+        """Refresh the access token under the credential lock.
+
+        The re-read inside the lock means a second worker thread that arrives
+        while the first is refreshing simply reuses the fresh token instead
+        of spending the same refresh token twice (rotation would sign the
+        user out). `force` is set when the server rejected the token we just
+        used: then a token that only another thread refreshed is retried
+        first, but the same rejected token is exchanged again.
+        """
+        with self.lock:
+            if self.forgotten:
+                raise AuthError(tr("Sign in again"))
+            current = self.load()
+            fresh = current.get("access") and current.get("until", 0) >= time.time() + 90
+            if fresh and (not force or current.get("access") != info.get("access")):
+                return current
+            if not current.get("client") or not current.get("refresh"):
+                raise AuthError(tr("Sign in again"))
+            try:
+                res = self.request(
+                    "/api/oauth/token",
+                    {
+                        "grant_type": "refresh_token",
+                        "client_id": current["client"],
+                        "refresh_token": current["refresh"],
+                    },
+                )
+            except urllib.error.HTTPError as e:
+                if e.code in (400, 401, 403):
+                    raise AuthError(tr("Sign in again")) from None
+                raise
+            return self.store_tokens(current["client"], res, current["refresh"])
 
     def read_entries(self, count):
         return self.authorized(
@@ -194,6 +286,8 @@ class Client:
                 as_json=True,
             )
             cid = reg["client_id"]
+            if not isinstance(cid, str) or not cid:
+                raise AuthError(tr("Invalid data"))
             self.save({"client": cid})
         device = self.request("/api/oauth/device", {"client_id": cid, "scope": SCOPE})
         code = device["user_code"]

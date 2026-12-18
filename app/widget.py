@@ -1,10 +1,12 @@
 #!/usr/bin/python3
 import fcntl
+import hashlib
 import json
 import os
 import signal
 import threading
 import time
+from pathlib import Path
 
 import bands
 import card
@@ -148,6 +150,13 @@ class Widget:
         r = (d.get_primary_monitor() or d.get_monitor(0)).get_workarea()
         x = self.pref.get("x", r.x + r.width - card.WIDTH - 16)
         y = self.pref.get("y", r.y + 16)
+        # read_config() already checks these; a stray non-number must still
+        # not crash the window placement.
+        if not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool)
+            for v in (x, y)
+        ):
+            x, y = r.x + r.width - card.WIDTH - 16, r.y + 16
         if not any(
             self.inside(d.get_monitor(i).get_workarea(), x, y)
             for i in range(d.get_n_monitors())
@@ -295,6 +304,7 @@ class Widget:
                 self.paint()
                 return
         changed = site != self.pref.get("site") or forget
+        hours_changed = hours != self.pref.get("hours")
         self.pref.update(
             site=site,
             label="" if forget else label,
@@ -317,7 +327,20 @@ class Widget:
             self.last_full = self.next_refresh = 0
             self.needs_login = not site
             self.busy = False
+            # An in-flight sync of the previous server must not leave the
+            # new one blocked, and the old thresholds must not colour the
+            # new server's readings.
+            self.syncing = False
+            self.sync_ok = 0
+            self.sync_issue = ""
+            self.pref.pop("thresholds", None)
+            self.pref.pop("thresholds_time", None)
             self.issue = tr("Connecting…") if site else tr("Set up your server")
+        elif hours_changed:
+            # A wider chart period needs older rows than the cached window
+            # holds: fetch the full range at once instead of waiting for the
+            # ten-minute full-refresh timer.
+            self.last_full = self.next_refresh = 0
         # A new server re-syncs thresholds; a new choice applies at once.
         self.next_sync = 0
         self.start_login_if_needed = bool(changed and site and not forget)
@@ -352,7 +375,7 @@ class Widget:
                 GLib.idle_add(self.signed, cancel, "")
             except connection.AuthError as e:
                 GLib.idle_add(self.signed, cancel, str(e))
-            except Exception:
+            except BaseException:
                 GLib.idle_add(self.signed, cancel, tr("Sign-in failed"))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -407,7 +430,10 @@ class Widget:
                 GLib.idle_add(
                     self.received, client, [], False, tr("Keyring locked"), False
                 )
-            except Exception:
+            except BaseException:
+                # BaseException, not Exception: even KeyboardInterrupt or
+                # SystemExit in this thread must schedule the completion
+                # callback, or `busy` would stay True forever.
                 GLib.idle_add(self.received, client, [], False, tr("Offline"), False)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -456,9 +482,11 @@ class Widget:
                 issue = "auth"
             except urllib.error.HTTPError as e:
                 issue = "HTTP %d" % e.code
-            except (GLib.Error, ValueError, TypeError, KeyError):
+            except (GLib.Error, ValueError, TypeError, KeyError, OverflowError):
                 issue = "data"
-            except Exception:
+            except BaseException:
+                # Must always reach band_received below, or `syncing` would
+                # wedge and threshold sync would stop for good.
                 issue = "offline"
             GLib.idle_add(self.band_received, client, payload, issue)
 
@@ -479,7 +507,7 @@ class Widget:
         if not issue:
             try:
                 parsed = bands.parse(payload)
-            except (TypeError, ValueError, AttributeError):
+            except (TypeError, ValueError, AttributeError, OverflowError):
                 parsed = None
             if not parsed:
                 issue = "invalid"
@@ -496,8 +524,10 @@ class Widget:
             self.sync_ok = now
             self.sync_issue = ""
             self.next_sync = now + SYNC_EVERY
+            # Persist the sync time too: the settings line shows it after a
+            # restart even when the threshold values did not change.
+            self.save()
             if changed:
-                self.save()
                 self.last_draw = None
         else:
             # Keep the last valid thresholds and say they are not fresh.
@@ -619,11 +649,32 @@ class Widget:
 
 if __name__ == "__main__":
     PREF.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        # mkdir's mode applies to new directories only; tighten an existing
+        # one left over from an older build or a manual creation.
+        PREF.parent.chmod(0o700)
+    except OSError:
+        pass
     lock = open(PREF.parent / ".running", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit(0)
+    # One widget per server: the token refresh lock lives in the process, so
+    # a second instance against the same origin would race it across the
+    # keyring entry. The origin is hashed, not written out.
+    origin = read_config().get("site")
+    if origin:
+        guard_path = Path(os.environ.get("XDG_RUNTIME_DIR") or PREF.parent) / (
+            ".nocturne-" + hashlib.sha256(origin.encode()).hexdigest()[:16]
+        )
+        try:
+            guard = open(guard_path, "w")
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(0)
+        except OSError:
+            pass  # No runtime dir: the per-config lock still applies.
     GLib.set_prgname("nocturne-ubuntu-widget")
     GLib.set_application_name(TITLE)
     app = Widget()

@@ -1,6 +1,7 @@
 """Presentation of source SGV data. No interpolation across gaps or trend prediction."""
 
 import math
+import re
 from datetime import datetime
 from html import escape
 from typing import NamedTuple
@@ -98,7 +99,11 @@ def fmt_signed(v, mgdl=False):
 def span(pref):
     """The chart window in seconds, from the chosen period."""
     hours = pref.get("hours")
-    return hours * 3600 if hours in HOURS else WINDOW
+    # A real int only: `True == 1` and `2.0 in HOURS` must not slip through,
+    # because the window feeds integer ranges in graph().
+    if type(hours) is int and hours in HOURS:
+        return hours * 3600
+    return WINDOW
 
 
 def delta(points, mgdl=False):
@@ -154,7 +159,16 @@ def tray_text(state, error):
     return (value + " " + arrow).rstrip() + (" !" if error else "")
 
 
+# Characters XML 1.0 forbids in text nodes. html.escape() leaves them as-is
+# and librsvg then refuses the whole document, so a stray control byte in a
+# label must never reach the markup.
+ILLEGAL_XML = re.compile(
+    "[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]"
+)
+
+
 def text(x, y, s, size=12, color=WHITE, weight=400, anchor="start", font="Ubuntu"):
+    s = ILLEGAL_XML.sub("\ufffd", str(s))
     return (
         f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-family="{font}" '
         f'font-size="{size}" font-weight="{weight}" fill="{color}">{escape(s)}</text>'

@@ -2,6 +2,7 @@
 
 import io
 import threading
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -304,6 +305,141 @@ class Server(unittest.TestCase):
             self.assertRaises(connection.AuthError, client.save, {"access": "dummy"})
             store.assert_not_called()
 
+    def test_forget_clears_legacy_too(self):
+        # A surviving legacy record would resurrect the server on the next
+        # start, so Forget must remove both schemas, legacy first.
+        client = connection.Client("https://example.org")
+        with patch.object(connection.Secret, "password_clear_sync") as clear:
+            client.forget()
+        cleared = [call.args[0] for call in clear.call_args_list]
+        self.assertEqual(cleared, [connection.LEGACY, connection.SCHEMA])
+
+    def test_migration_removes_legacy_record(self):
+        import json
+
+        info = {"client": "cid", "access": "a", "refresh": "r", "until": 9e12}
+
+        def lookup(schema, attributes, flags=None):
+            if schema is connection.LEGACY:
+                return json.dumps(info)
+            return None
+
+        with (
+            patch.object(connection.Secret, "password_lookup_sync", staticmethod(lookup)),
+            patch.object(connection.Secret, "password_store_sync"),
+            patch.object(connection.Secret, "password_clear_sync") as clear,
+        ):
+            self.assertEqual(connection.Client("https://example.org").load(), info)
+        clear.assert_called_once_with(
+            connection.LEGACY, {"origin": "https://example.org"}, None
+        )
+
+    def test_sanitize_drops_partial_credentials(self):
+        # A token record without a usable expiry must fall back to sign-in
+        # instead of raising inside authorized() on every poll.
+        self.assertEqual(
+            connection.sanitize({"client": "cid", "access": "a", "refresh": "r"}),
+            {"client": "cid"},
+        )
+        self.assertEqual(connection.sanitize({"client": "cid", "until": "soon"}), {"client": "cid"})
+        self.assertEqual(connection.sanitize("junk"), {})
+        self.assertEqual(
+            connection.sanitize({"client": "c", "until": float("nan")}), {"client": "c"}
+        )
+        self.assertEqual(
+            connection.sanitize(
+                {"client": "c", "access": "a", "refresh": "r", "until": 9e12}
+            ),
+            {"client": "c", "access": "a", "refresh": "r", "until": 9e12},
+        )
+        with patch.object(
+            connection.Secret,
+            "password_lookup_sync",
+            staticmethod(
+                lambda *a: '{"client": "c", "access": "a", "refresh": "r", "until": "soon"}'
+            ),
+        ):
+            broken = connection.Client("https://example.org")
+            self.assertRaises(connection.AuthError, broken.read_entries, 1)
+
+    def test_store_tokens_rejects_incomplete_response(self):
+        for res in (
+            {"refresh_token": "r"},
+            {"access_token": "a"},
+            {"access_token": "", "refresh_token": "r"},
+        ):
+            self.assertRaises(connection.AuthError, self.client.store_tokens, "id", res)
+        self.client.save.assert_not_called()
+        # A broken expiry falls back to a sane lifetime, not a crash.
+        info = self.client.store_tokens(
+            "id", {"access_token": "a", "refresh_token": "r", "expires_in": "soon"}
+        )
+        self.assertGreater(info["until"], time.time() + 3000)
+        self.client.save.assert_called_once()
+
+    def test_concurrent_refresh_spends_token_once(self):
+        # Two worker threads must not exchange the same refresh token twice:
+        # rotation would invalidate the copy the other thread just stored.
+        state = {"info": {"client": "cid", "access": "old", "refresh": "r", "until": 0}}
+        client = connection.Client("https://example.org")
+        client.load = Mock(side_effect=lambda: dict(state["info"]))
+        client.save = Mock(side_effect=lambda info: state.update(info=dict(info)))
+
+        def request(path, fields=None, token=None, as_json=False):
+            if path == "/api/oauth/token":
+                time.sleep(0.2)
+                state["info"] = {
+                    "client": "cid",
+                    "access": "new",
+                    "refresh": "r2",
+                    "until": time.time() + 3600,
+                }
+                return {
+                    "access_token": "new",
+                    "refresh_token": "r2",
+                    "scope": "glucose.read",
+                }
+            return [row()]
+
+        client.request = Mock(side_effect=request)
+        results, errors = [], []
+
+        def poll():
+            try:
+                results.append(client.read_entries(1))
+            except Exception as e:  # noqa: BLE001 - reported to the assertion
+                errors.append(e)
+
+        threads = [threading.Thread(target=poll) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [[row()], [row()]])
+        token_calls = [
+            call
+            for call in client.request.call_args_list
+            if call.args[0] == "/api/oauth/token"
+        ]
+        self.assertEqual(len(token_calls), 1)
+
+    def test_scope_edge_cases(self):
+        # An explicit empty, non-string or extra scope is not a silent pass.
+        for scope in ("", 123, "glucose.read extra"):
+            self.assertRaises(
+                connection.AuthError,
+                self.client.store_tokens,
+                "id",
+                {"scope": scope, "access_token": "a", "refresh_token": "r"},
+            )
+        self.client.save.assert_not_called()
+        # A missing scope keeps the OAuth default: the scope we requested.
+        info = self.client.store_tokens(
+            "id", {"access_token": "a", "refresh_token": "r"}
+        )
+        self.assertEqual(info["access"], "a")
+
 
 SERVER_STATE = {
     "thresholds": {
@@ -414,6 +550,273 @@ class ThresholdSync(unittest.TestCase):
         self.h.pref["mgdl"] = True
         self.assertIn("mg/dL", self.h.sync_line())
         self.assertIn("60–220", self.h.sync_line())
+
+    def test_sync_time_persisted_without_changes(self):
+        # The settings line shows the sync time after a restart, so a
+        # successful sync must hit the disk even when values are unchanged.
+        self.h.band_received(self.h.client, SERVER_STATE, "")
+        self.h.band_received(self.h.client, SERVER_STATE, "")
+        self.assertEqual(self.h.saved, 2)
+
+
+class HostileInput(unittest.TestCase):
+    def test_huge_thresholds_do_not_crash(self):
+        huge = 10**400
+        self.assertIsNone(bands.number(huge))
+        self.assertIsNone(bands.number(float("inf")))
+        self.assertIsNone(
+            bands.parse(
+                {"thresholds": {"veryLow": huge, "low": 70, "high": 180, "veryHigh": 250}}
+            )
+        )
+        # The same value cached in preferences must not break the menu line.
+        applied = bands.effective(
+            {
+                "thresholds": {
+                    "veryLow": huge,
+                    "low": 70,
+                    "high": 180,
+                    "veryHigh": 250,
+                    "targetLow": None,
+                    "targetHigh": None,
+                }
+            }
+        )
+        self.assertEqual(applied["source"], "nocturne")
+
+    def test_span_rejects_bool_and_float_hours(self):
+        for hours in (True, 2.0, 4, "six", None):
+            self.assertEqual(card.span({"hours": hours}), card.WINDOW, repr(hours))
+        self.assertEqual(card.span({"hours": 2}), 7200)
+
+    def test_svg_strips_control_characters(self):
+        from panel import render
+
+        out = card.text(0, 0, "a\x00b\x01c")
+        self.assertNotIn("\x00", out)
+        self.assertNotIn("\x01", out)
+        self.assertIn("\ufffd", out)
+        card.text(0, 0, 123)  # non-strings must not crash painting either
+        render(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
+            + out
+            + "</svg>",
+            1,
+        )
+
+
+class HostileConfig(unittest.TestCase):
+    def read(self, text):
+        import tempfile
+        import settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(text)
+            with patch.object(settings, "PREF", path):
+                return settings.read_config()
+
+    def test_wrong_types_are_dropped(self):
+        import json
+
+        pref = self.read(
+            json.dumps(
+                {
+                    "site": "https://example.org",
+                    "x": "abc",
+                    "y": None,
+                    "label": 123,
+                    "hours": 4,
+                    "mgdl": "yes",
+                    "visible": "yes",
+                    "language": "xx",
+                    "threshold_source": 42,
+                    "low": -5,
+                    "high": "180",
+                    "thresholds_time": "yesterday",
+                    "thresholds": {"low": "x"},
+                }
+            )
+        )
+        self.assertEqual(pref["site"], "https://example.org")
+        for key in (
+            "x",
+            "y",
+            "label",
+            "hours",
+            "mgdl",
+            "visible",
+            "language",
+            "threshold_source",
+            "low",
+            "high",
+            "thresholds_time",
+            "thresholds",
+        ):
+            self.assertNotIn(key, pref)
+
+    def test_deeply_nested_config_is_empty(self):
+        self.assertEqual(self.read("[" * 10000 + "]" * 10000), {})
+
+    def test_huge_numbers_are_dropped(self):
+        import json
+
+        self.assertEqual(
+            self.read(json.dumps({"x": 10**400, "thresholds_time": 10**400})), {}
+        )
+
+    def test_valid_config_round_trips(self):
+        import json
+
+        pref = self.read(
+            json.dumps(
+                {
+                    "site": "https://example.org:8443",
+                    "label": "Home",
+                    "x": 10.5,
+                    "y": 20,
+                    "hours": 6,
+                    "mgdl": True,
+                    "visible": False,
+                    "pinned": True,
+                    "language": "ru",
+                    "threshold_source": "custom",
+                    "low": 60,
+                    "high": 220,
+                    "thresholds": {"low": 70, "high": 180, "targetLow": None},
+                    "thresholds_time": 1700000000,
+                }
+            )
+        )
+        self.assertEqual(pref["site"], "https://example.org:8443")
+        self.assertEqual(pref["hours"], 6)
+        self.assertEqual(pref["language"], "ru")
+        self.assertEqual(pref["thresholds_time"], 1700000000)
+        self.assertEqual(len(pref), 14)
+
+    def test_thresholds_with_null_target_survive(self):
+        # The sync writes targetLow/targetHigh as null without a personal
+        # target; dropping the cache here would lose the offline fallback.
+        import json
+
+        pref = self.read(
+            json.dumps(
+                {
+                    "thresholds": {
+                        "veryLow": 54,
+                        "low": 70,
+                        "high": 180,
+                        "veryHigh": 250,
+                        "targetLow": None,
+                        "targetHigh": None,
+                    },
+                    "thresholds_time": 1700000000,
+                }
+            )
+        )
+        self.assertIn("thresholds", pref)
+        self.assertIsNone(pref["thresholds"]["targetLow"])
+
+
+class ServerSwitch(unittest.TestCase):
+    """configure() must not let the previous server block or colour the new one."""
+
+    def make(self, pref):
+        import widget as widget_mod
+
+        w = widget_mod.Widget.__new__(widget_mod.Widget)
+        w.pref = dict(pref)
+        w.win = Mock()
+        w.signing = False
+        w.configuring = False
+        w.cancel = threading.Event()
+        w.static_items = []
+        w.client = connection.Client(pref["site"]) if pref.get("site") else None
+        w.data = []
+        w.last_full = 1
+        w.next_refresh = 1
+        w.next_sync = 1
+        w.busy = True
+        w.syncing = True
+        w.sync_ok = 1234
+        w.sync_issue = "HTTP 500"
+        w.needs_login = False
+        w.issue = "Connecting…"
+        w.last_draw = None
+        w.start_login_if_needed = False
+        w.apply_pin = Mock()
+        w.visible = Mock()
+        w.tick = Mock()
+        w.paint = Mock()
+        return w
+
+    def test_switch_clears_old_server_state(self):
+        import widget as widget_mod
+
+        old = connection.Client("https://a.example.org")
+        w = self.make(
+            {
+                "site": "https://a.example.org",
+                "thresholds": {"low": 75, "high": 190},
+                "thresholds_time": 123,
+                "hours": 2,
+            }
+        )
+        w.client = old
+        result = (
+            "https://b.example.org",
+            "",
+            False,
+            False,
+            "system",
+            "nocturne",
+            70,
+            180,
+            2,
+        )
+        with patch.object(widget_mod, "configure", return_value=result):
+            w.configure()
+        self.assertFalse(w.syncing)
+        self.assertNotIn("thresholds", w.pref)
+        self.assertNotIn("thresholds_time", w.pref)
+        self.assertEqual(w.sync_ok, 0)
+        self.assertEqual(w.sync_issue, "")
+        self.assertIsNot(w.client, old)
+        self.assertEqual(w.client.site, "https://b.example.org")
+        self.assertEqual(w.next_sync, 0)
+        self.assertFalse(w.busy)
+
+    def test_hours_change_forces_full_refresh(self):
+        import widget as widget_mod
+
+        w = self.make(
+            {
+                "site": "https://a.example.org",
+                "hours": 2,
+                "thresholds": {"low": 70, "high": 180},
+                "thresholds_time": 123,
+            }
+        )
+        result = (
+            "https://a.example.org",
+            "",
+            False,
+            False,
+            "system",
+            "nocturne",
+            70,
+            180,
+            6,
+        )
+        with patch.object(widget_mod, "configure", return_value=result):
+            w.configure()
+        self.assertEqual(w.last_full, 0)
+        self.assertEqual(w.next_refresh, 0)
+        self.assertEqual(w.pref["hours"], 6)
+        # Same server: thresholds and an in-flight sync stay untouched.
+        self.assertIn("thresholds", w.pref)
+        self.assertTrue(w.syncing)
+        self.assertEqual(w.sync_ok, 1234)
 
 
 class Language(unittest.TestCase):

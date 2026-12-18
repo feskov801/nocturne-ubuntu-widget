@@ -43,7 +43,9 @@ def number(value):
         return None
     try:
         value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: integers too large for a float, as in "1e400"
+        # written into settings.json or sent by a hostile server.
         return None
     return value if math.isfinite(value) and RANGE[0] <= value <= RANGE[1] else None
 

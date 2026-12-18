@@ -8,7 +8,9 @@ An independent [Nocturne](https://github.com/nightscout/nocturne) client for Ubu
 | :---: | :---: |
 | <img src="docs/mmol.png" width="308" alt="Two hours of glucose readings in mmol/L with a steady trend"> | <img src="docs/menu-en.png" width="378" alt="Widget menu showing reading age, refresh, settings and active thresholds"> |
 
-All screenshots use fictional readings. The widget requests only `glucose.read`. **This secondary display provides no alarms, dose calculations or treatment advice.** Keep your primary monitor and alerts active.
+<img src="docs/gnome-top-bar.webp" width="740" alt="GNOME top bar showing a green drop, 4.5 and a steady trend arrow above a browser window">
+
+The card and menu previews use fictional readings. The widget requests only `glucose.read`. **This secondary display provides no alarms, dose calculations or treatment advice.** Keep your primary monitor and alerts active.
 
 ## Install
 

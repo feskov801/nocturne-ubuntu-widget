@@ -11,7 +11,13 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
-gi.require_foreign("cairo")
+try:
+    # The GIR draw path maps cairo objects through PyGObject; without
+    # python3-gi-cairo the same calls bind through ctypes below.
+    gi.require_foreign("cairo")
+    CAIRO = True
+except ImportError:
+    CAIRO = False
 try:
     gi.require_version("AyatanaAppIndicator3", "0.1")
     from gi.repository import AyatanaAppIndicator3 as App
@@ -133,13 +139,27 @@ def render(svg, scale):
     return loader.get_pixbuf()
 
 
-if App is not None:
+if App is None or not CAIRO:
+    if App is not None:
+        import ctypes as ctypes
 
-    def draw(image, svg, scale):
-        pix = render(svg, scale)
-        image.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, scale, None))
+        VOID, STR, INT = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
 
-else:
+        def bind(library, method, result, *args):
+            function = getattr(ctypes.CDLL(library), method)
+            function.argtypes = args
+            function.restype = result
+            return function
+
+        _surface = bind("libgdk-3.so.0", "gdk_cairo_surface_create_from_pixbuf", VOID, VOID, INT, VOID)
+        _put = bind("libgtk-3.so.0", "gtk_image_set_from_surface", None, VOID, VOID)
+        _release = bind("libcairo.so.2", "cairo_surface_destroy", None, VOID)
+
+        def pointer(obj):
+            extract = ctypes.pythonapi.PyCapsule_GetPointer
+            extract.restype = VOID
+            extract.argtypes = [ctypes.py_object, STR]
+            return extract(obj.__gpointer__, None)
 
     def draw(image, svg, scale):
         pix = render(svg, scale)
@@ -148,3 +168,9 @@ else:
             _put(pointer(image), buf)
         finally:
             _release(buf)
+
+else:
+
+    def draw(image, svg, scale):
+        pix = render(svg, scale)
+        image.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, scale, None))

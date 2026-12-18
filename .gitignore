@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.log
+*.deb
+*.env
+.venv/
+.ruff_cache/
+build/
+dist/
+*.json
+*.service

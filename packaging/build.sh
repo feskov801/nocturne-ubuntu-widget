@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+umask 022
+name=nocturne-ubuntu-widget
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+chmod 0755 "$stage"
+install -Dm644 packaging/control "$stage/DEBIAN/control"
+install -Dm755 packaging/launcher "$stage/usr/bin/$name"
+install -Dm644 packaging/$name.desktop "$stage/usr/share/applications/$name.desktop"
+install -Dm644 app/nocturne-drop.svg "$stage/usr/share/icons/hicolor/scalable/apps/$name.svg"
+for file in card.py connection.py i18n.py panel.py settings.py widget.py nocturne-drop.svg; do
+    install -Dm644 "app/$file" "$stage/usr/share/$name/$file"
+done
+install -Dm644 README.md "$stage/usr/share/doc/$name/README.md"
+install -Dm644 README.ru.md "$stage/usr/share/doc/$name/README.ru.md"
+if test -f LICENSE; then
+    install -Dm644 LICENSE "$stage/usr/share/doc/$name/copyright"
+fi
+mkdir -p dist
+dpkg-deb --root-owner-group -Zxz --build "$stage" "dist/$name.deb"
+(cd dist && sha256sum "$name.deb" > SHA256SUMS)

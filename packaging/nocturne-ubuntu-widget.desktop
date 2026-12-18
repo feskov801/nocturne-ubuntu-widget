@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nocturne Glucose
+Name[ru]=Глюкоза Nocturne
+Comment=Show a Nocturne glucose graph and panel indicator
+Comment[ru]=Показать график глюкозы и индикатор на панели
+Exec=/usr/bin/nocturne-ubuntu-widget
+Icon=nocturne-ubuntu-widget
+Terminal=false
+Categories=Utility;
+Keywords=glucose;CGM;Nocturne;
+Keywords[ru]=глюкоза;сахар;датчик;Nocturne;
+StartupNotify=false

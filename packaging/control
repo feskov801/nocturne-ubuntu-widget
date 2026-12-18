@@ -1,5 +1,5 @@
 Package: nocturne-ubuntu-widget
-Version: 0.1.0
+Version: 0.2.0
 Architecture: all
 Maintainer: feskov801 <293430664+feskov801@users.noreply.github.com>
 Section: utils
@@ -9,4 +9,5 @@ Recommends: gnome-shell-extension-appindicator
 Homepage: https://github.com/feskov801/nocturne-ubuntu-widget
 Description: Desktop glucose graph and panel indicator for Nocturne
  Read-only GTK app that connects to a self-hosted Nocturne server.
- Shows the latest reading and direction with a two-hour history.
+ Shows the latest reading and direction with a colour-coded chart,
+ panel drop and synced Nocturne thresholds.

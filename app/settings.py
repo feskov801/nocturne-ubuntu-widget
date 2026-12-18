@@ -1,17 +1,30 @@
 """User preferences; OAuth secrets are handled separately by libsecret."""
 
 import json
+import os
 from pathlib import Path
 
+import bands
+import card
 from connection import normalize
 from gi.repository import GLib
 from i18n import tr
 from panel import Gtk
 
 ROOT = Path(GLib.get_user_config_dir())
-PREF = ROOT / "nocturne-ubuntu-widget" / "settings.json"
+# An alternate path keeps several checkouts separate; it is never required.
+PREF = Path(
+    os.environ.get("NOCTURNE_WIDGET_CONFIG")
+    or ROOT / "nocturne-ubuntu-widget" / "settings.json"
+)
 AUTOSTART = ROOT / "autostart" / "nocturne-ubuntu-widget.desktop"
 DESKTOP = Path("/usr/share/applications/nocturne-ubuntu-widget.desktop")
+
+SOURCE_NAMES = {
+    "nocturne": "Nocturne thresholds",
+    "target": "Personal target range",
+    "custom": "Custom thresholds",
+}
 
 
 def read_config():
@@ -24,6 +37,26 @@ def read_config():
         return data
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
+
+
+def applied_line(pref):
+    """The thresholds actually used for colouring, with their source."""
+    applied = bands.effective(pref)
+    mgdl = pref.get("mgdl", False)
+    line = "%s: %s–%s %s · %s" % (
+        tr("Applied"),
+        card.fmt(applied["low"] / 18, mgdl),
+        card.fmt(applied["high"] / 18, mgdl),
+        card.units(mgdl),
+        tr(SOURCE_NAMES[applied["source"]]),
+    )
+    if applied["server"]:
+        when = pref.get("thresholds_time")
+        if when:
+            line += " · " + tr("Synced") + " " + card.clock(when)
+    else:
+        line += " · " + tr("Not synced")
+    return line
 
 
 def configure(parent, pref):
@@ -50,22 +83,100 @@ def configure(parent, pref):
     for name in ("mmol/L", "mg/dL"):
         units.append_text(tr(name))
     units.set_active(int(pref.get("mgdl", False)))
+    language = Gtk.ComboBoxText()
+    for code, display in [
+        ("system", tr("Follow Ubuntu")),
+        ("en", "English"),
+        ("ru", "Русский"),
+    ]:
+        language.append(code, display)
+    if not language.set_active_id(pref.get("language", "system")):
+        language.set_active_id("system")
+    period = Gtk.ComboBoxText()
+    for hours in card.HOURS:
+        period.append(str(hours), tr(f"{hours} hours" if hours > 1 else "1 hour"))
+    period.set_active(card.HOURS.index(pref.get("hours") or 2))
+    source = Gtk.ComboBoxText()
+    for code in bands.SOURCES:
+        source.append(code, tr(SOURCE_NAMES[code]))
+    source.set_active_id(pref.get("threshold_source") or "nocturne")
+    # Manual bounds stay canonical in mg/dL across repeated unit toggles.
+    saved = list(bands.custom(pref))
+    bounds = list(saved)
+    spins = [Gtk.SpinButton(), Gtk.SpinButton()]
+    changing = False
+
+    def show(values):
+        nonlocal changing
+        changing = True
+        mgdl = units.get_active() == 1
+        for spin, value in zip(spins, values):
+            spin.set_digits(0 if mgdl else 1)
+            spin.set_range(40 if mgdl else 2.2, 600 if mgdl else 33.3)
+            spin.set_increments(1 if mgdl else 0.1, 10 if mgdl else 1)
+            spin.set_value(value if mgdl else round(value / 18, 1))
+            spin.set_numeric(True)
+        changing = False
+
+    def change_units(combo):
+        show(bounds if source.get_active_id() == "custom" else display())
+        custom_changed()
+
+    def display():
+        """The bounds currently in force, shown read-only when not custom."""
+        applied = bands.effective(pref)
+        return [applied["low"], applied["high"]]
+
+    def custom_changed(*_):
+        custom = source.get_active_id() == "custom"
+        for spin in spins:
+            spin.set_sensitive(custom)
+
+    def change_bound(spin, index):
+        if not changing:
+            factor = 1 if units.get_active() == 1 else 18
+            saved[index] = round(spin.get_value() * factor)
+
+    for i, spin in enumerate(spins):
+        spin.connect("value-changed", change_bound, i)
+    units.connect("changed", change_units)
+    source.connect("changed", lambda combo: (custom_changed(), show(display() if combo.get_active_id() != "custom" else saved)))
+    custom_changed()
+    show(saved)
+    rows = [
+        ("Server address", url),
+        ("Display name (optional)", label),
+        ("Language", language),
+        ("Display units", units),
+        ("Chart period", period),
+        ("Threshold source", source),
+    ]
+    for i, (name, field) in enumerate(rows):
+        grid.attach(Gtk.Label(label=tr(name), xalign=0), 0, i, 1, 1)
+        grid.attach(field, 1, i, 1, 1)
+    info = Gtk.Label(label=applied_line(pref), xalign=0)
+    info.get_style_context().add_class("dim-label")
+    grid.attach(info, 0, 6, 2, 1)
     for i, (name, field) in enumerate(
-        [
-            ("Server address", url),
-            ("Display name (optional)", label),
-            ("Display units", units),
-        ]
+        [("Lower limit", spins[0]), ("Upper limit", spins[1])], start=7
     ):
         grid.attach(Gtk.Label(label=tr(name), xalign=0), 0, i, 1, 1)
         grid.attach(field, 1, i, 1, 1)
+    legend = Gtk.Box(spacing=12)
+    for key in ("very_low", "low", "normal", "high", "very_high", "unknown"):
+        item = Gtk.Label()
+        item.set_markup(
+            f'<span foreground="{bands.COLORS[key]}">●</span> {tr(bands.LABELS[key])}'
+        )
+        legend.pack_start(item, False, False, 0)
+    grid.attach(legend, 0, 9, 2, 1)
     auto = Gtk.CheckButton(label=tr("Start when I sign in"))
     auto.set_active(AUTOSTART.exists())
     auto.set_sensitive(DESKTOP.exists())
-    grid.attach(auto, 0, 3, 2, 1)
+    grid.attach(auto, 0, 10, 2, 1)
     forget = Gtk.CheckButton(label=tr("Forget current server on this computer"))
     if pref.get("site"):
-        grid.attach(forget, 0, 4, 2, 1)
+        grid.attach(forget, 0, 11, 2, 1)
         forget.connect("toggled", lambda b: url.set_sensitive(not b.get_active()))
     note = Gtk.Label(
         label=tr(
@@ -76,7 +187,7 @@ def configure(parent, pref):
         max_width_chars=52,
     )
     note.get_style_context().add_class("dim-label")
-    grid.attach(note, 0, 5, 2, 1)
+    grid.attach(note, 0, 12, 2, 1)
     dialog.show_all()
     try:
         while dialog.run() == Gtk.ResponseType.OK:
@@ -85,6 +196,12 @@ def configure(parent, pref):
             except ValueError:
                 note.set_text(tr("Use an HTTPS address without a path or token."))
                 url.grab_focus()
+                continue
+            for spin in spins:
+                spin.update()
+            if saved[0] >= saved[1]:
+                note.set_text(tr("The lower limit must be below the upper limit."))
+                spins[0].grab_focus()
                 continue
             if DESKTOP.exists() and auto.get_active() != AUTOSTART.exists():
                 try:
@@ -97,11 +214,16 @@ def configure(parent, pref):
                     auto.set_active(AUTOSTART.exists())
                     note.set_text(tr("Could not update autostart."))
                     continue
+            hours = card.HOURS[period.get_active()]
             return (
                 site,
                 label.get_text().strip(),
                 units.get_active() == 1,
                 forget.get_active(),
+                language.get_active_id(),
+                source.get_active_id(),
+                *saved,
+                hours,
             )
     finally:
         dialog.destroy()

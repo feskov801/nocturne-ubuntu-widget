@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK and GI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 \
+            gir1.2-secret-1 gir1.2-ayatanaappindicator3-0.1 gir1.2-dbusmenu-glib-0.4 \
+            librsvg2-common xvfb dbus
+      - name: Unit and GTK tests under Xvfb
+        run: |
+          export PYTHONPATH="$PWD/app"
+          xvfb-run -a python3 -m unittest discover -s tests -v
+      - name: Privacy scan
+        run: |
+          ! grep -rniE "/(home)/|gh""p_|github_pat_|BEGIN [A-Z ]*PRIVATE KEY" --include="*.py" --include="*.md" --include="*.svg" --include="*.sh" .
+
+  build:
+    runs-on: ubuntu-24.04
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb
+        run: ./packaging/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nocturne-ubuntu-widget
+          path: |
+            dist/nocturne-ubuntu-widget.deb
+            dist/SHA256SUMS
+
+  release:
+    runs-on: ubuntu-24.04
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb
+        run: ./packaging/build.sh
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/nocturne-ubuntu-widget.deb dist/SHA256SUMS \
+            --title "Nocturne Glucose for Ubuntu $GITHUB_REF_NAME" \
+            --notes "See CHANGELOG.md for details."

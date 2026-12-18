@@ -6,19 +6,26 @@ import signal
 import threading
 import time
 
+import bands
 import card
 import connection
+import urllib.error
 from gi.repository import Gio, GLib
-from i18n import tr
+from i18n import tr, set_language, translate_status
 from panel import Gdk, Gtk, Tray, draw
 from settings import PREF, configure, read_config
 
 TITLE = "Nocturne Glucose"
 os.umask(0o077)
+SYNC_EVERY = 600
+# Retries after a failed threshold load: a 429 waits longer than a blip.
+SYNC_BACKOFF = 900
 
 
 class Widget:
     def __init__(self):
+        self.pref = read_config()
+        set_language(self.pref.get("language", "system"))
         self.data = []
         self.issue = tr("Connecting…")
         self.busy = False
@@ -33,9 +40,15 @@ class Widget:
         self.stopped = False
         self.configuring = False
         self.start_login_if_needed = False
-        self.pref = read_config()
         self.client = None
         self.cancel = threading.Event()
+        # Threshold synchronisation: independent of the glucose poll, so a
+        # failed settings load never blocks the readings.
+        self.syncing = False
+        self.next_sync = 0
+        self.sync_ok = 0
+        self.sync_issue = ""
+        self.live = False
         if self.pref.get("site"):
             self.client = connection.Client(self.pref["site"])
         else:
@@ -71,9 +84,12 @@ class Widget:
         w.connect("query-tooltip", self.tooltip)
         w.set_has_tooltip(True)
         self.menu = Gtk.Menu()
+        self.static_items = []
 
         def add(label, func=None):
-            m = Gtk.MenuItem.new_with_label(label)
+            m = Gtk.MenuItem.new_with_label(tr(label))
+            if func is not None:
+                self.static_items.append((m, label))
             if func is not None:
                 m.connect("activate", lambda *_: func())
             else:
@@ -82,18 +98,20 @@ class Widget:
             return m
 
         self.summary = add(TITLE)
-        self.status = add(tr("Connecting…"))
+        self.status = add("Connecting…")
         self.menu.append(Gtk.SeparatorMenuItem())
-        self.toggle_item = add(tr("Hide widget"), self.toggle)
-        self.pin_item = add(tr("Keep above windows"), self.pin)
-        self.reset_item = add(tr("Move to top right"), self.reset)
+        self.toggle_item = add("Hide widget", self.toggle)
+        self.pin_item = add("Keep above windows", self.pin)
+        self.reset_item = add("Move to top right", self.reset)
         self.menu.append(Gtk.SeparatorMenuItem())
-        self.sync_item = add(tr("Refresh now"), self.refresh)
-        add(tr("Open Nocturne"), self.open_site)
-        add(tr("Settings…"), self.configure)
-        self.login_item = add(tr("Connect Nocturne"), self.sign_in)
+        self.sync_item = add("Refresh now", self.refresh)
+        add("Open Nocturne", self.open_site)
+        add("Settings…", self.configure)
+        self.login_item = add("Connect Nocturne", self.sign_in)
         self.menu.append(Gtk.SeparatorMenuItem())
-        add(tr("Quit"), self.quit)
+        self.threshold_item = add("")
+        self.menu.append(Gtk.SeparatorMenuItem())
+        add("Quit", self.quit)
         self.menu.show_all()
         self.tray = Tray(self.menu)
         self.place()
@@ -122,6 +140,7 @@ class Widget:
         if not params.unpack()[0]:
             if not self.needs_login:
                 self.next_refresh = self.last_full = 0
+            self.next_sync = 0
             self.tick()
 
     def place(self):
@@ -204,7 +223,10 @@ class Widget:
         elif self.needs_login or self.signing:
             s = tr("Double-click to connect Nocturne")
         else:
-            s = tr("Double-click to open Nocturne\nRight-click for options")
+            state = card.drop_state(self.data, self.live, self.issue, self.pref)
+            s = tr(bands.LABELS[state]) + "\n" + tr(
+                "Double-click to open Nocturne\nRight-click for options"
+            )
         tip.set_text(s)
         return True
 
@@ -264,7 +286,7 @@ class Widget:
         if result is None:
             self.paint()
             return
-        site, label, mgdl, forget = result
+        site, label, mgdl, forget, language, source, low, high, hours = result
         if forget and self.client:
             try:
                 self.client.forget()
@@ -273,7 +295,21 @@ class Widget:
                 self.paint()
                 return
         changed = site != self.pref.get("site") or forget
-        self.pref.update(site=site, label="" if forget else label, mgdl=mgdl)
+        self.pref.update(
+            site=site,
+            label="" if forget else label,
+            mgdl=mgdl,
+            language=language,
+            threshold_source=source,
+            low=low,
+            high=high,
+            hours=hours,
+        )
+        set_language(language)
+        self.issue = translate_status(self.issue)
+        for item, source_label in self.static_items:
+            item.set_label(tr(source_label))
+        self.apply_pin()
         self.last_draw = None
         if changed:
             self.client = connection.Client(site) if site else None
@@ -282,8 +318,10 @@ class Widget:
             self.needs_login = not site
             self.busy = False
             self.issue = tr("Connecting…") if site else tr("Set up your server")
+        # A new server re-syncs thresholds; a new choice applies at once.
+        self.next_sync = 0
         self.start_login_if_needed = bool(changed and site and not forget)
-        self.visible(True)
+        self.visible(True if changed else self.pref.get("visible", True))
         self.tick()
 
     def sign_in(self):
@@ -337,6 +375,7 @@ class Widget:
         self.needs_login = bool(error)
         self.next_refresh = time.time() + 30 if error else 0
         self.last_full = 0
+        self.next_sync = 0
         self.tick()
         return False
 
@@ -345,15 +384,17 @@ class Widget:
             return
         self.busy = True
         client = self.client
+        window = card.span(self.pref)
         full = (
             not self.data
             or time.time() - self.last_full >= 600
             or time.time() - self.data[-1].ts > 480
+            or window > card.WINDOW
         )
 
         def worker():
             try:
-                rows = client.read_entries(150 if full else 12)
+                rows = client.read_entries(window // 240 + 2 if full else 12)
                 samples = card.decode(rows, time.time())
                 GLib.idle_add(self.received, client, samples, full, "", False)
             except connection.AuthError as e:
@@ -379,15 +420,18 @@ class Widget:
         self.needs_login = auth
         self.issue = error
         self.next_refresh = float("inf") if auth else now + 30
+        self.issue = translate_status(error)
         if not error:
             if full or not points:
                 self.data = points
                 self.last_full = now
             else:
-                merged = {p.ts: p for p in self.data if p.ts >= now - card.WINDOW}
+                merged = {
+                    p.ts: p for p in self.data if p.ts >= now - card.span(self.pref)
+                }
                 merged.update({p.ts: p for p in points})
                 self.data = sorted(merged.values())
-        elif auth or error == tr("Invalid data"):
+        elif auth or self.issue == tr("Invalid data"):
             self.data = []
         self.paint()
         auto_login = self.start_login_if_needed
@@ -396,12 +440,112 @@ class Widget:
             self.sign_in()
         return False
 
+    def refresh_band(self):
+        """Load the glucose thresholds from the current therapy state."""
+        if self.syncing or not self.client or self.needs_login or self.configuring:
+            return
+        self.syncing = True
+        client = self.client
+
+        def worker():
+            issue = ""
+            payload = None
+            try:
+                payload = client.read_state()
+            except connection.AuthError:
+                issue = "auth"
+            except urllib.error.HTTPError as e:
+                issue = "HTTP %d" % e.code
+            except (GLib.Error, ValueError, TypeError, KeyError):
+                issue = "data"
+            except Exception:
+                issue = "offline"
+            GLib.idle_add(self.band_received, client, payload, issue)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def band_received(self, client, payload, issue):
+        if client is not self.client:
+            return False
+        self.syncing = False
+        now = time.time()
+        if issue == "auth":
+            # The readings status already reports the sign-in problem; try
+            # again shortly once it clears.
+            self.next_sync = now + 120
+            self.paint()
+            return False
+        parsed = None
+        if not issue:
+            try:
+                parsed = bands.parse(payload)
+            except (TypeError, ValueError, AttributeError):
+                parsed = None
+            if not parsed:
+                issue = "invalid"
+        if parsed:
+            cache = dict(
+                zip(
+                    ("veryLow", "low", "high", "veryHigh", "targetLow", "targetHigh"),
+                    (*parsed["band"], *(parsed["target"] or (None, None))),
+                )
+            )
+            changed = self.pref.get("thresholds") != cache
+            self.pref["thresholds"] = cache
+            self.pref["thresholds_time"] = now
+            self.sync_ok = now
+            self.sync_issue = ""
+            self.next_sync = now + SYNC_EVERY
+            if changed:
+                self.save()
+                self.last_draw = None
+        else:
+            # Keep the last valid thresholds and say they are not fresh.
+            self.sync_issue = issue
+            self.next_sync = now + (SYNC_BACKOFF if issue == "HTTP 429" else SYNC_EVERY)
+        self.paint()
+        return False
+
+    def sync_line(self):
+        """The menu line naming the thresholds actually applied."""
+        applied = bands.effective(self.pref)
+        source = tr(
+            {
+                "nocturne": "Nocturne thresholds",
+                "target": "Personal target range",
+                "custom": "Custom thresholds",
+            }[applied["source"]]
+        )
+        mgdl = self.pref.get("mgdl", False)
+        line = "%s: %s–%s %s · %s" % (
+            tr("Thresholds"),
+            card.fmt(applied["low"] / 18, mgdl),
+            card.fmt(applied["high"] / 18, mgdl),
+            card.units(mgdl),
+            source,
+        )
+        if self.sync_issue:
+            note = tr("Using saved thresholds")
+            if self.sync_ok:
+                note += " · " + card.clock(self.sync_ok)
+            if self.sync_issue not in ("invalid", "offline", "data"):
+                note += " · " + self.sync_issue
+            return line + " · " + note
+        if self.sync_ok:
+            return line + " · " + tr("Synced") + " " + card.clock(self.sync_ok)
+        if applied["server"]:
+            return line
+        return line + " · " + tr("Not synced")
+
     def tick(self):
         now = time.time()
         if abs(now - self.last_tick) > 12:
             if not self.needs_login:
                 self.next_refresh = self.last_full = 0
+                self.next_sync = 0
         self.last_tick = now
+        if now >= self.next_sync:
+            self.refresh_band()
         self.paint()
         if now >= self.next_refresh:
             self.refresh()
@@ -412,17 +556,24 @@ class Widget:
         mgdl = self.pref.get("mgdl", False)
         label = self.pref.get("label", "") or "Nocturne"
         state = card.describe(self.data, now, self.issue, mgdl)
+        self.live = state[-1]
+        change = card.delta(self.data, mgdl)
         scale = self.win.get_scale_factor()
         pinned = self.pref.get("pinned", False)
         key = (
             state,
             self.issue,
+            change,
             pinned,
             scale,
             int(now // 60),
             id(self.data),
             self.needs_login,
             self.signing,
+            self.sync_issue,
+            int(now // 60) if self.sync_issue else 0,
+            int(self.sync_ok // 60) if self.sync_ok else 0,
+            json.dumps(self.pref.get("thresholds"), sort_keys=True),
         )
         if self.last_draw == key:
             return
@@ -432,7 +583,9 @@ class Widget:
             f"{label}   {val} {arrow} {card.units(mgdl)}" if live else TITLE
         )
         self.status.set_label(" · ".join(filter(None, [when, status])))
-        self.tray.update(card.tray_text(state, self.issue))
+        self.threshold_item.set_label(self.sync_line())
+        level = card.drop_state(self.data, live, self.issue, self.pref)
+        self.tray.update(card.tray_text(state, self.issue), card.icon_of(level))
         self.login_item.set_label(
             tr("Approve in browser") if self.signing else tr("Connect Nocturne…")
         )
@@ -448,6 +601,8 @@ class Widget:
                 self.signing or self.needs_login,
                 mgdl,
                 label,
+                self.pref,
+                change,
             ),
             scale,
         )

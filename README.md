@@ -2,7 +2,7 @@
 
 [Download the Ubuntu package](https://github.com/feskov801/nocturne-ubuntu-widget/releases/latest/download/nocturne-ubuntu-widget.deb) · [Инструкция на русском](README.ru.md) · [Releases](https://github.com/feskov801/nocturne-ubuntu-widget/releases)
 
-See the latest sensor reading and trend arrow in the GNOME top bar. Keep the two-hour graph on your desktop, pin it above your windows, or hide it and use just the indicator.
+See the latest sensor reading and trend arrow in the GNOME top bar. Keep the graph on your desktop, pin it above your windows, or hide it and use just the indicator. The chart spans 1, 2, 3 or 6 hours, and the colour of the drop, the reading and the graph all follow the glucose thresholds your Nocturne server reports.
 
 <p>
   <img src="docs/mmol.png" width="308" alt="Example glucose chart in mmol/L">
@@ -26,25 +26,52 @@ Open **Nocturne Glucose** from the app launcher. Updates use the same command wi
 ## Connect
 
 1. Enter your server origin, such as `https://nocturne.example.org`. Leave out paths, credentials and tokens.
-2. Choose mmol/L or mg/dL. A display name and autostart are optional. Click **Save**.
+2. Choose mmol/L or mg/dL, the chart period and the language. A display name and autostart are optional. Click **Save**.
 3. In the browser, check the device code and approve **Nocturne Glucose for Ubuntu** with the single permission `glucose.read`. If your signed-in account is in another browser profile, open `/oauth/device` on your own server there and enter the code shown on the widget.
 
-The app follows the desktop language (English or Russian). Click the drop in the top bar or right-click the card to access settings, refresh or quit. Drag the card to move it. Double-click to open your dashboard. The pin keeps it above windows and the minus hides it.
+Click the drop in the top bar or right-click the card to access settings, refresh or quit. Drag the card to move it. Double-click to open your dashboard. The pin keeps it above windows and the minus hides it.
+
+## Glucose colours and thresholds
+
+By default the widget takes its colour thresholds straight from the server: `GET /api/v4/current-therapy-state` is read with the same `glucose.read` permission, roughly every 10 minutes, at startup and after the computer wakes. The thresholds are cached, so a server outage keeps the last known range — the widget says so under **Settings…** and in the menu.
+
+Three sources are available in Settings:
+
+| Source | Behaviour |
+| --- | --- |
+| **Nocturne thresholds** (default) | The chart band the server computes: low 70 / high 180 mg/dL with the very-low and very-high edges. |
+| **Personal target range** | The target of the active therapy profile, when the server reports one. |
+| **Custom thresholds** | Manually set bounds, kept on this computer. |
+
+| Colour | Meaning | Panel drop |
+| --- | --- | --- |
+| Deep red | Very low | Hollow drop, double chevron down |
+| Red | Below range | Filled drop, chevron down |
+| Green | In range | Filled drop, bar |
+| Orange | Above range | Filled drop, chevron up |
+| Deep orange | Very high | Hollow drop, double chevron up |
+| Grey | Stale, offline or unknown | Hollow drop, cross |
+
+The colour, the drop's inner shape and the text labels repeat the same information, so it stays readable with impaired colour vision. The last applied thresholds are always shown in the menu.
+
+This is a secondary display with no alarms, dose calculation or treatment advice. Keep your primary monitoring and alert system active.
 
 ## Reading the display
 
 | Display | Meaning |
 | --- | --- |
-| Number and optional arrow | Latest sensor reading, checked every 30 seconds. The chart spans two hours. |
+| Number, arrow, and Δ value | Latest sensor reading, checked every 30 seconds. Δ is the change over the last 5–15 minutes, shown only from two valid readings. |
+| Line and point colour | The state of each reading against the thresholds. Stale or failed checks turn grey. |
 | Exclamation mark | The last check failed. The last reading remains visible only while fresh. |
 | Dash and time | The latest sample is at least five minutes old or has no usable sensor value. The time identifies the sample. |
 | Missing line segment | More than five minutes between samples, or an invalid value. |
+| Dashed band on the chart | The personal target range, when the server reports one. |
 
-The line color indicates data availability. It does not classify glucose levels. This is a secondary display with no alarms, dose calculation or treatment advice. Keep your primary monitoring and alert system active. The laptop cannot update while asleep.
+The laptop cannot update while asleep; both the readings and the thresholds refresh as soon as it wakes.
 
 ## Privacy and removal
 
-- The app reads SGV data directly from your server. It requests no write permissions. There is no analytics service. The browser handles sign-in. Credentials are stored per server in the desktop keyring.
+- The app reads glucose data directly from your server. It requests no write permissions, never changes server settings, and adds no telemetry. The browser handles sign-in. Credentials are stored per server in the desktop keyring.
 - Readings are held in memory. Server address, optional display name and layout are saved under `~/.config/nocturne-ubuntu-widget/`. Remember that the panel can be visible in screen shares.
 - Before uninstalling, disable autostart, choose **Forget current server on this computer** and quit. Switching servers alone keeps earlier keyring entries. Revoke the connection in Nocturne to end server-side access.
 - Run `sudo apt remove nocturne-ubuntu-widget`. Personal settings and keyring items are not removed by apt.
@@ -59,6 +86,12 @@ PYTHONPATH=app /usr/bin/python3 -m unittest discover -s tests -v
 ./packaging/build.sh
 ```
 
-The build produces a .deb and SHA256SUMS under `dist/`. The source launcher shares preferences with the package. Autostart requires the installed desktop entry.
+The build produces a .deb and SHA256SUMS under `dist/`. The source launcher shares preferences with the package. Autostart requires the installed desktop entry. Continuous integration runs the tests and the build on GitHub Actions; see [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+Localization lives in `app/i18n.py`: English keys with one catalog per language, so adding a language is a single dictionary.
+
+### Why polling instead of SignalR
+
+Nocturne also offers real-time updates over SignalR. For this widget the 30-second poll costs about 2.4 requests per minute and a few kilobytes of traffic, measured at well under 0.1% CPU. A SignalR client would add a websocket dependency, reconnection state and token-renewal handling for no measurable energy or latency gain at this update rate, so the widget stays with plain polling.
 
 This is an independent community client. When reporting an issue, include Ubuntu and GNOME versions, X11 or Wayland, and steps to reproduce. Remove personal readings, hostnames, tokens and device codes.

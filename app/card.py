@@ -5,11 +5,14 @@ from datetime import datetime
 from html import escape
 from typing import NamedTuple
 
-from i18n import RU, tr
+import bands
+import i18n
+from i18n import tr
 
 WIDTH, HEIGHT = 308, 202
 STALE = 300
 WINDOW = 7200
+HOURS = (1, 2, 3, 6)
 ARROWS = {
     "DoubleUp": "↑↑",
     "SingleUp": "↑",
@@ -24,7 +27,17 @@ ARROWS = {
 MINT = "#69e3c3"
 WHITE = "#f1f8fb"
 FAINT = "#a6b8c8"
-AMBER = "#ffca79"
+
+def drop_state(points, fresh, error, pref):
+    """The panel state name of the last reading, independent of display units."""
+    if not fresh or error or not points or not points[-1].mg:
+        return "unknown"
+    return bands.state(points[-1].mg, bands.effective(pref))
+
+
+def icon_of(level):
+    """The AppIndicator icon suffix for a state name."""
+    return level.replace("_", "-")
 
 
 class Sample(NamedTuple):
@@ -73,9 +86,38 @@ def clock(ts, day=False):
 def fmt(v, mgdl=False):
     if mgdl:
         return str(round(v * 18))
-    if not RU:
+    if not i18n.RU:
         return "%.1f" % v
     return ("%.1f" % v).replace(".", ",")
+
+
+def fmt_signed(v, mgdl=False):
+    return ("+" if v >= 0 else "−") + fmt(abs(v), mgdl)
+
+
+def span(pref):
+    """The chart window in seconds, from the chosen period."""
+    hours = pref.get("hours")
+    return hours * 3600 if hours in HOURS else WINDOW
+
+
+def delta(points, mgdl=False):
+    """Change over the last 5–15 minutes, only from two valid readings."""
+    if len(points) < 2:
+        return ""
+    last = points[-1]
+    if not last.mg:
+        return ""
+    older = [p for p in points if 300 <= last.ts - p.ts <= 960 and p.mg]
+    if not older:
+        return ""
+    diff = last.mg - older[-1].mg
+    # fmt takes mmol/L and converts when the display unit is mg/dL.
+    text = fmt_signed(diff / 18, mgdl)
+    # A flat reading shows no change rather than "±0.0" noise.
+    if set(text) <= {"+", "−", "0", ".", ","}:
+        return ""
+    return "Δ " + text
 
 
 def describe(points, now, error="", mgdl=False):
@@ -119,18 +161,19 @@ def text(x, y, s, size=12, color=WHITE, weight=400, anchor="start", font="Ubuntu
     )
 
 
-def graph(points, now, live, mgdl=False):
+def graph(points, now, live, mgdl=False, window=WINDOW, applied=None, fade=MINT):
     left, right, top, bottom = 19, 254, 113, 171
-    start = now - WINDOW
+    start = now - window
     visible = [p for p in points if start <= p.ts <= now + 60]
     valid = [p for p in visible if p.mg]
+    applied = applied or {}
     out = []
     if not valid:
         out.append(
             text(
                 154,
                 146,
-                tr("No readings in the last two hours"),
+                tr("No readings in this period"),
                 13,
                 FAINT,
                 400,
@@ -148,7 +191,7 @@ def graph(points, now, live, mgdl=False):
     upper = lower + step * 2
 
     def xx(t):
-        return min(right, left + (right - left) * (t - start) / WINDOW)
+        return min(right, left + (right - left) * (t - start) / window)
 
     def yy(v):
         return bottom - (v - lower) * (bottom - top) / (upper - lower)
@@ -159,38 +202,53 @@ def graph(points, now, live, mgdl=False):
             f'<path d="M{left} {y}H{right}" stroke="#344653" stroke-dasharray="3 4"/>'
         )
         out.append(text(289, y + 4, str(v * 18 if mgdl else v), 11, FAINT, 400, "end"))
-    for i, anchor in enumerate(("start", "middle", "end")):
+    target = applied.get("target")
+    if target and target[0] != target[1]:
+        y0, y1 = yy(target[0]), yy(target[1])
         out.append(
-            text(
-                xx(start + 3600 * i),
-                190,
-                clock(start + 3600 * i),
-                11,
-                FAINT,
-                400,
-                anchor,
-            )
+            f'<rect x="{left}" y="{min(y0, y1):.2f}" width="{right - left}" '
+            f'height="{abs(y1 - y0):.2f}" fill="{WHITE}" opacity=".06"/>'
         )
-    color = MINT if live else "#94a6b6"
+        for y in (y0, y1):
+            out.append(
+                f'<path d="M{left} {y:.2f}H{right}" stroke="{FAINT}" '
+                'stroke-dasharray="2 4" opacity=".55"/>'
+            )
+    # One clock mark per hour, or every second hour over long periods.
+    spacing = 3600 if window <= 10800 else 7200
+    ticks = list(range(0, window + 1, spacing))
+    for i, offset in enumerate(ticks):
+        anchor = "start" if i == 0 else "end" if i == len(ticks) - 1 else "middle"
+        out.append(
+            text(xx(start + offset), 190, clock(start + offset), 11, FAINT, 400, anchor)
+        )
+
+    def color_of(p):
+        return bands.COLORS[bands.state(p.mg, applied)] if applied else FAINT
+
     segment = []
 
     def line(seg):
         if not seg:
             return
-        coords = [f"{xx(p.ts):.2f},{yy(p.mmol):.2f}" for p in seg]
         if len(seg) == 1:
             out.append(
-                f'<circle cx="{xx(seg[0].ts)}" cy="{yy(seg[0].mmol)}" r="1.7" fill="{color}"/>'
+                f'<circle cx="{xx(seg[0].ts):.2f}" cy="{yy(seg[0].mmol):.2f}" r="1.7" fill="{color_of(seg[0])}"/>'
             )
             return
-        path = "M" + " L".join(coords)
         if live:
-            out.append(
-                f'<path d="{path} V{bottom} H{xx(seg[0].ts)}Z" fill="url(#fade)"/>'
+            under = (
+                f"M{xx(seg[0].ts):.2f},{bottom}L"
+                + "L".join(f"{xx(p.ts):.2f},{yy(p.mmol):.2f}" for p in seg)
+                + f"L{xx(seg[-1].ts):.2f},{bottom}Z"
             )
-        out.append(
-            f'<path d="{path}" fill="none" stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>'
-        )
+            out.append(f'<path d="{under}" fill="url(#fade)" opacity=".8"/>')
+        for i in range(len(seg) - 1):
+            a, b = seg[i], seg[i + 1]
+            out.append(
+                f'<path d="M{xx(a.ts):.2f},{yy(a.mmol):.2f}L{xx(b.ts):.2f},{yy(b.mmol):.2f}" '
+                f'fill="none" stroke="{color_of(a)}" stroke-width="2.1" stroke-linecap="round"/>'
+            )
 
     for p in visible:
         if not p.mg or (segment and p.ts - segment[-1].ts > STALE):
@@ -202,17 +260,36 @@ def graph(points, now, live, mgdl=False):
     last = valid[-1]
     if live:
         out.append(
-            f'<circle cx="{xx(last.ts)}" cy="{yy(last.mmol)}" r="4.25" fill="{color}" stroke="#11212d" stroke-width="1.5"/>'
+            f'<circle cx="{xx(last.ts):.2f}" cy="{yy(last.mmol):.2f}" r="4.25" '
+            f'fill="{color_of(last)}" stroke="#11212d" stroke-width="1.5"/>'
         )
     return "".join(out)
 
 
-def card(points, now, state, error="", pinned=False, login=False, mgdl=False, label=""):
+def card(
+    points,
+    now,
+    state,
+    error="",
+    pinned=False,
+    login=False,
+    mgdl=False,
+    label="",
+    pref=None,
+    change="",
+):
     number, arrow, status, when, fresh = state
-    color = MINT if fresh and not error else AMBER
+    applied = bands.effective(pref or {})
+    level = (
+        bands.state(points[-1].mg, applied)
+        if fresh and not error and points and points[-1].mg
+        else "unknown"
+    )
+    color = bands.COLORS[level]
+    last = points[-1] if points else None
     out = [
         f'''<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}">
-    <defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="{MINT}" stop-opacity=".22"/><stop offset="1" stop-color="{MINT}" stop-opacity="0"/></linearGradient></defs>
+    <defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="{color}" stop-opacity=".2"/><stop offset="1" stop-color="{color}" stop-opacity="0"/></linearGradient></defs>
     <rect x=".5" y=".5" width="307" height="201" rx="19" fill="#12212e" stroke="#394a58"/>
     <circle cx="23" cy="24" r="4" fill="{color}"/>''',
         text(35, 29, label or "Nocturne", 15, WHITE, 600),
@@ -254,6 +331,8 @@ def card(points, now, state, error="", pinned=False, login=False, mgdl=False, la
                 "DejaVu Sans",
             )
         )
+        if change:
+            out.append(text(ax + (22 if len(arrow) < 3 else 52), 80, change, 13, FAINT))
         out.append(text(289, 60, units(mgdl), 13, FAINT, 400, "end"))
         out.append(
             text(
@@ -282,6 +361,16 @@ def card(points, now, state, error="", pinned=False, login=False, mgdl=False, la
                 ),
             ]
         )
-    out.append(graph(points, now, fresh and not error, mgdl))
+    out.append(
+        graph(
+            points,
+            now,
+            fresh and not error,
+            mgdl,
+            span(pref or {}),
+            applied,
+            color,
+        )
+    )
     out.append("</svg>")
     return "".join(out)

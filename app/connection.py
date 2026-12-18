@@ -12,13 +12,20 @@ import gi
 
 gi.require_version("Secret", "1")
 
-from gi.repository import Secret
+from gi.repository import GLib, Secret
 from i18n import tr
 
 APP = "Nocturne Glucose for Ubuntu"
 SCOPE = "glucose.read"
 SCHEMA = Secret.Schema.new(
     "io.github.feskov801.NocturneGlucose",
+    Secret.SchemaFlags.NONE,
+    {"origin": Secret.SchemaAttributeType.STRING},
+)
+# The first development build used this schema name; its credentials move
+# over on the first lookup, so an upgrade keeps the working sign-in.
+LEGACY = Secret.Schema.new(
+    "local.glucose.UbuntuWidget",
     Secret.SchemaFlags.NONE,
     {"origin": Secret.SchemaAttributeType.STRING},
 )
@@ -68,7 +75,7 @@ class Client:
         headers = {
             "Accept": "application/json",
             "Cache-Control": "no-cache",
-            "User-Agent": "NocturneUbuntuWidget/0.1.0",
+            "User-Agent": "NocturneUbuntuWidget/0.2.0",
         }
         data = None
         if fields is not None:
@@ -87,7 +94,17 @@ class Client:
             return json.loads(data)
 
     def load(self):
-        return json.loads(Secret.password_lookup_sync(SCHEMA, self.attr, None) or "{}")
+        data = Secret.password_lookup_sync(SCHEMA, self.attr, None)
+        if not data:
+            try:
+                legacy = Secret.password_lookup_sync(LEGACY, self.attr, None)
+                info = json.loads(legacy) if legacy else None
+                if isinstance(info, dict) and info.get("client"):
+                    self.save(info)
+                    data = json.dumps(info)
+            except (GLib.Error, ValueError, TypeError, AuthError):
+                pass
+        return json.loads(data or "{}")
 
     def save(self, info):
         # A concurrent token refresh must not restore a forgotten server.
@@ -116,7 +133,12 @@ class Client:
         self.save(info)
         return info
 
-    def read_entries(self, count):
+    def authorized(self, send):
+        """A GET with a live access token, refreshed once when stale.
+
+        `send` performs the request with the token. Any path works with the
+        same glucose.read scope; no extra permission is ever requested.
+        """
         info = self.load()
         if not info.get("access"):
             raise AuthError(tr("Sign in to Nocturne"))
@@ -139,13 +161,24 @@ class Client:
                     raise
                 info = self.store_tokens(info["client"], res, info["refresh"])
             try:
-                return self.request(
-                    "/api/v1/entries/sgv.json?count=" + str(count), token=info["access"]
-                )
+                return send(info["access"])
             except urllib.error.HTTPError as e:
                 if e.code not in (401, 403):
                     raise
         raise AuthError(tr("Check glucose access"))
+
+    def read_entries(self, count):
+        return self.authorized(
+            lambda token: self.request(
+                "/api/v1/entries/sgv.json?count=" + str(count), token=token
+            )
+        )
+
+    def read_state(self):
+        """Current therapy state: the glucose thresholds in force now."""
+        return self.authorized(
+            lambda token: self.request("/api/v4/current-therapy-state", token=token)
+        )
 
     def login(self, show, cancel):
         cid = self.load().get("client")

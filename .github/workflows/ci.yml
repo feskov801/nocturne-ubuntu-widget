@@ -60,4 +60,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             dist/nocturne-ubuntu-widget.deb dist/SHA256SUMS \
             --title "Nocturne Glucose for Ubuntu $GITHUB_REF_NAME" \
-            --notes "See CHANGELOG.md for details."
+            --notes "See CHANGELOG.md for details." ||
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/nocturne-ubuntu-widget.deb dist/SHA256SUMS --clobber

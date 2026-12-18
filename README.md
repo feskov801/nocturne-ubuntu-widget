@@ -41,6 +41,10 @@ Click the drop in the top bar or right-click the card to access settings, refres
 
 ## Glucose colours and thresholds
 
+The widget polls Nocturne directly at `GET /api/v1/entries/sgv.json` about every 30 seconds. Outside the selected range, the top bar also shows **Low**, **Very low**, **High** or **Very high** next to the trend arrow. Click the drop to check the active range. Server notification rules are separate.
+
+<img src="docs/drops.png" width="580" alt="Five glucose bands and the grey unavailable icon">
+
 By default the widget takes its colour thresholds straight from the server: `GET /api/v4/current-therapy-state` is read with the same `glucose.read` permission, roughly every 10 minutes, at startup and after the computer wakes. The thresholds are cached, so a server outage keeps the last known range — the widget says so under **Settings…** and in the menu.
 
 Three sources are available in Settings:
@@ -53,11 +57,11 @@ Three sources are available in Settings:
 
 | Colour | Meaning | Panel drop |
 | --- | --- | --- |
-| Deep red | Very low | Hollow drop, double chevron down |
+| Deep red | Very low | Filled drop, double chevron down |
 | Red | Below range | Filled drop, chevron down |
 | Green | In range | Filled drop, bar |
 | Orange | Above range | Filled drop, chevron up |
-| Deep orange | Very high | Hollow drop, double chevron up |
+| Deep orange | Very high | Filled drop, double chevron up |
 | Grey | Stale, offline or unknown | Hollow drop, cross |
 
 The colour, the drop's inner shape and the text labels repeat the same information, so it stays readable with impaired colour vision. The last applied thresholds are always shown in the menu.

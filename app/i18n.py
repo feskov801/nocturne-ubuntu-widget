@@ -85,6 +85,8 @@ CATALOG = {
         "Only glucose readings are requested. Tokens stay in the system keyring.": "Только чтение глюкозы. Токены хранятся в системной связке ключей.",
         "Could not update autostart.": "Не удалось изменить автозапуск.",
         "The lower limit must be below the upper limit.": "Нижняя граница должна быть меньше верхней.",
+        "Low": "Низкий",
+        "High": "Высокий",
         "Very low": "Очень низкий",
         "Below range": "Ниже диапазона",
         "In range": "В диапазоне",

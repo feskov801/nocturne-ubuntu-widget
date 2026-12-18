@@ -152,11 +152,24 @@ def units(mgdl):
     return tr("mg/dL") if mgdl else tr("mmol/L")
 
 
-def tray_text(state, error):
+PANEL_LABELS = {
+    "very_low": "Very low",
+    "low": "Low",
+    "high": "High",
+    "very_high": "Very high",
+}
+
+
+def tray_text(state, error, level="unknown"):
     value, arrow, status, when, fresh = state
     if not fresh:
         return "— " + (when if when else "")
-    return (value + " " + arrow).rstrip() + (" !" if error else "")
+    label = (value + " " + arrow).rstrip()
+    if error:
+        return label + " !"
+    if level in PANEL_LABELS:
+        return label + " · " + tr(PANEL_LABELS[level])
+    return label
 
 
 # Characters XML 1.0 forbids in text nodes. html.escape() leaves them as-is

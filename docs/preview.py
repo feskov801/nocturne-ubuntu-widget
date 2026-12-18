@@ -38,8 +38,8 @@ for mgdl, name in [(False, "mmol"), (True, "mgdl")]:
 
 # A strip of the panel drops: colour, inner shape and label carry the state.
 pref["thresholds"]["targetLow"] = pref["thresholds"]["targetHigh"] = None
-strip = ['<svg xmlns="http://www.w3.org/2000/svg" width="580" height="120">']
-strip.append('<rect width="580" height="120" fill="#1d1d1d"/>')
+strip = ['<svg xmlns="http://www.w3.org/2000/svg" width="606" height="120">']
+strip.append('<rect width="606" height="120" fill="#1d1d1d"/>')
 for i, (key, caption) in enumerate(
     [
         ("very_low", "Very low"),

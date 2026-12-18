@@ -111,7 +111,7 @@ class Client:
         headers = {
             "Accept": "application/json",
             "Cache-Control": "no-cache",
-            "User-Agent": "NocturneUbuntuWidget/0.2.0",
+            "User-Agent": "NocturneUbuntuWidget/0.2.1~dev1",
         }
         data = None
         if fields is not None:

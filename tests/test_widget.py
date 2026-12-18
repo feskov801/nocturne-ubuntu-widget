@@ -102,6 +102,18 @@ class Presentation(unittest.TestCase):
         for bad in ({}, {"hours": 4}, {"hours": "2"}, {"hours": None}):
             self.assertEqual(card.span(bad), 7200)
 
+    def test_panel_label_tracks_range_independently_of_trend(self):
+        for mg, word in [(51, "Very low"), (65, "Low"), (100, ""),
+                         (192, "High"), (255, "Very high"), (100, "")]:
+            points = card.decode([row(0, mg)], NOW)
+            state = card.describe(points, NOW, "", True)
+            level = card.drop_state(points, state[-1], "", {})
+            suffix = " · " + card.tr(word) if word else ""
+            self.assertEqual(card.tray_text(state, "", level), f"{mg} →{suffix}")
+            self.assertEqual(card.tray_text(state, "Offline", level), f"{mg} → !")
+            stale = card.describe(points, NOW + card.STALE)
+            self.assertNotIn("·", card.tray_text(stale, "", level))
+
     def test_state_icons(self):
         server = {
             "thresholds": {"veryLow": 54, "low": 70, "high": 180, "veryHigh": 250}

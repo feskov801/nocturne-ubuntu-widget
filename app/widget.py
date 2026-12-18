@@ -615,7 +615,7 @@ class Widget:
         self.status.set_label(" · ".join(filter(None, [when, status])))
         self.threshold_item.set_label(self.sync_line())
         level = card.drop_state(self.data, live, self.issue, self.pref)
-        self.tray.update(card.tray_text(state, self.issue), card.icon_of(level))
+        self.tray.update(card.tray_text(state, self.issue, level), card.icon_of(level))
         self.login_item.set_label(
             tr("Approve in browser") if self.signing else tr("Connect Nocturne…")
         )

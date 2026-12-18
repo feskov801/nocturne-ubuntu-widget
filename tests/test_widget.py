@@ -79,7 +79,7 @@ class Presentation(unittest.TestCase):
 
     def test_delta(self):
         points = card.decode([row(600, 100), row(0, 108)], NOW)
-        self.assertEqual(card.delta(points), "Δ +0.4")
+        self.assertEqual(card.delta(points), "Δ +0,4" if RU else "Δ +0.4")
         self.assertEqual(card.delta(points, True), "Δ +8")
         self.assertEqual(
             card.delta(card.decode([row(600, 100), row(0, 96)], NOW), True), "Δ −4"
@@ -538,17 +538,21 @@ class ThresholdSync(unittest.TestCase):
         self.h.sync_ok = NOW
         self.assertEqual(
             self.h.sync_line(),
-            "Thresholds: 3.9–10.0 mmol/L · Nocturne thresholds · Synced "
+            (
+                "Границы: 3,9–10,0 ммоль/л · Границы Nocturne · Обновлено "
+                if RU
+                else "Thresholds: 3.9–10.0 mmol/L · Nocturne thresholds · Synced "
+            )
             + card.clock(NOW),
         )
         self.h.pref["threshold_source"] = "custom"
         self.h.pref["low"], self.h.pref["high"] = 60, 220
-        self.assertIn("Custom thresholds", self.h.sync_line())
-        self.assertIn("3.3", self.h.sync_line())
+        self.assertIn("Свои границы" if RU else "Custom thresholds", self.h.sync_line())
+        self.assertIn("3,3" if RU else "3.3", self.h.sync_line())
         self.h.sync_issue = "HTTP 500"
-        self.assertIn("Using saved thresholds", self.h.sync_line())
+        self.assertIn("Используются сохранённые границы" if RU else "Using saved thresholds", self.h.sync_line())
         self.h.pref["mgdl"] = True
-        self.assertIn("mg/dL", self.h.sync_line())
+        self.assertIn("мг/дл" if RU else "mg/dL", self.h.sync_line())
         self.assertIn("60–220", self.h.sync_line())
 
     def test_sync_time_persisted_without_changes(self):

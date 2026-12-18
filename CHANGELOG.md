@@ -28,7 +28,10 @@
 - New `bands` module owns threshold parsing, validation and classification.
 - Authorized requests are shared between the readings and the thresholds endpoints; OAuth refresh behaviour is unchanged.
 - Credentials created by earlier development builds migrate to the published keyring schema on first lookup.
-- 48 offline unit tests plus an Xvfb integration run; GitHub Actions workflow for tests and package build.
+- Adversarial hardening pass: every settings field is type- and range-checked on load, token refresh is single-flight so two workers can never spend the same refresh token, `forget()` also clears the legacy keyring schema, worker threads always complete even on `KeyboardInterrupt`/`SystemExit`, and switching servers mid-sync no longer wedges threshold sync or leaks the old server's thresholds.
+- One widget per server: a second instance against the same origin exits instead of racing the refresh lock.
+- `.deb` builds are reproducible (byte-identical for the same commit, verified locally and against CI); CI actions are pinned to commit SHAs and the release job publishes the build job's checksum-verified artifact.
+- 67 offline unit tests plus an Xvfb integration run; GitHub Actions workflow for tests and package build.
 
 ## 0.1.0 — 2026-12-17
 

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -13,7 +14,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install GTK and GI dependencies
         run: |
           sudo apt-get update
@@ -27,16 +28,16 @@ jobs:
           xvfb-run -a python3 -m unittest discover -s tests -v
       - name: Privacy scan
         run: |
-          ! grep -rniE "/(home)/|gh""p_|github_pat_|BEGIN [A-Z ]*PRIVATE KEY" --include="*.py" --include="*.md" --include="*.svg" --include="*.sh" .
+          ! git grep -I -niE "/(home)/|gh""p_|github[_]pat_|BEGIN [A-Z ]*PRIVATE KEY"
 
   build:
     runs-on: ubuntu-24.04
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build .deb
         run: ./packaging/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nocturne-ubuntu-widget
           path: |
@@ -50,9 +51,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Build .deb
-        run: ./packaging/build.sh
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Publish the exact artifact the build job produced and tested,
+      # verified against its checksum file, instead of rebuilding.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nocturne-ubuntu-widget
+          path: dist
+      - name: Verify artifact
+        run: (cd dist && sha256sum -c SHA256SUMS)
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

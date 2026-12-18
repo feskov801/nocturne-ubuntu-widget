@@ -19,5 +19,12 @@ if test -f LICENSE; then
     install -Dm644 LICENSE "$stage/usr/share/doc/$name/copyright"
 fi
 mkdir -p dist
+# Reproducibility: fix every staged mtime and let dpkg-deb take the archive
+# timestamp from the commit instead of the wall clock.
+if source_date=$(git log -1 --format=%ct 2>/dev/null); then
+    SOURCE_DATE_EPOCH=$source_date
+    export SOURCE_DATE_EPOCH
+    find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+fi
 dpkg-deb --root-owner-group -Zxz --build "$stage" "dist/$name.deb"
 (cd dist && sha256sum "$name.deb" > SHA256SUMS)

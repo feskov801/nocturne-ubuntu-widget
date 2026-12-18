@@ -71,8 +71,8 @@ The laptop cannot update while asleep; both the readings and the thresholds refr
 
 ## Privacy and removal
 
-- The app reads glucose data directly from your server. It requests no write permissions, never changes server settings, and adds no telemetry. The browser handles sign-in. Credentials are stored per server in the desktop keyring.
-- Readings are held in memory. Server address, optional display name and layout are saved under `~/.config/nocturne-ubuntu-widget/`. Remember that the panel can be visible in screen shares.
+- The app reads glucose data directly from your server. It requests no write permissions for glucose, treatments or settings, never changes server settings, and adds no telemetry. Sign-in goes through the standard OAuth register/device-approval/token endpoints; the browser handles approval. Credentials are stored per server in the desktop keyring.
+- Readings are held in memory. Server address, optional display name, layout and display preferences (units, language, chart period) are saved under `~/.config/nocturne-ubuntu-widget/`, together with custom thresholds and the last server thresholds synchronised for colouring. Remember that the panel can be visible in screen shares.
 - Before uninstalling, disable autostart, choose **Forget current server on this computer** and quit. Switching servers alone keeps earlier keyring entries. Revoke the connection in Nocturne to end server-side access.
 - Run `sudo apt remove nocturne-ubuntu-widget`. Personal settings and keyring items are not removed by apt.
 

@@ -2,14 +2,13 @@
 
 [Download the Ubuntu package](https://github.com/feskov801/nocturne-ubuntu-widget/releases/latest/download/nocturne-ubuntu-widget.deb) · [Инструкция на русском](README.ru.md) · [Releases](https://github.com/feskov801/nocturne-ubuntu-widget/releases)
 
-See the latest sensor reading and trend arrow in the GNOME top bar. Keep the graph on your desktop, pin it above your windows, or hide it and use just the indicator. The chart spans 1, 2, 3 or 6 hours, and the colour of the drop, the reading and the graph all follow the glucose thresholds your Nocturne server reports.
+An independent [Nocturne](https://github.com/nightscout/nocturne) client for Ubuntu. See your latest sensor reading and trend arrow in the GNOME top bar. Pin a chart above your windows or keep just the indicator. Choose a history of 1, 2, 3 or 6 hours.
 
-<p>
-  <img src="docs/mmol.png" width="308" alt="Example glucose chart in mmol/L">
-  <img src="docs/mgdl.png" width="308" alt="The same synthetic chart in mg/dL">
-</p>
+| Desktop card | Right-click menu |
+| :---: | :---: |
+| <img src="docs/mmol.png" width="308" alt="Two hours of glucose readings in mmol/L with a steady trend"> | <img src="docs/menu-en.png" width="378" alt="Widget menu showing reading age, refresh, settings and active thresholds"> |
 
-Both previews use [fictional readings](docs/preview.py). The indicator uses the direction reported by your server. It leaves out the arrow when the direction is unknown.
+All screenshots use fictional readings. The widget requests only `glucose.read`. **This secondary display provides no alarms, dose calculations or treatment advice.** Keep your primary monitor and alerts active.
 
 ## Install
 
@@ -30,6 +29,13 @@ Open **Nocturne Glucose** from the app launcher. Updates use the same command wi
 3. In the browser, check the device code and approve **Nocturne Glucose for Ubuntu** with the single permission `glucose.read`. If your signed-in account is in another browser profile, open `/oauth/device` on your own server there and enter the code shown on the widget.
 
 Click the drop in the top bar or right-click the card to access settings, refresh or quit. Drag the card to move it. Double-click to open your dashboard. The pin keeps it above windows and the minus hides it.
+
+<details>
+<summary>View connection, display and threshold settings</summary>
+
+<img src="docs/settings-en.png" width="589" alt="GTK settings with an example server address, units, chart period and threshold source">
+
+</details>
 
 ## Glucose colours and thresholds
 
@@ -54,9 +60,11 @@ Three sources are available in Settings:
 
 The colour, the drop's inner shape and the text labels repeat the same information, so it stays readable with impaired colour vision. The last applied thresholds are always shown in the menu.
 
-This is a secondary display with no alarms, dose calculation or treatment advice. Keep your primary monitoring and alert system active.
-
 ## Reading the display
+
+<img src="docs/mgdl.png" width="308" alt="The same two-hour chart in mg/dL">
+
+**Seeing a dash instead of a number?** After five minutes the widget hides the old value and shows its timestamp. Choose **Refresh now** and compare that time with the latest reading in Nocturne. If both show the same old timestamp, check whether your uploader is sending new readings to the server.
 
 | Display | Meaning |
 | --- | --- |
@@ -90,8 +98,10 @@ The build produces a .deb and SHA256SUMS under `dist/`. The source launcher shar
 
 Localization lives in `app/i18n.py`: English keys with one catalog per language, so adding a language is a single dictionary.
 
-### Why polling instead of SignalR
+## Contributing
 
-Nocturne also offers real-time updates over SignalR. For this widget the 30-second poll costs about 2.4 requests per minute and a few kilobytes of traffic, measured at well under 0.1% CPU. A SignalR client would add a websocket dependency, reconnection state and token-renewal handling for no measurable energy or latency gain at this update rate, so the widget stays with plain polling.
+[Report an issue](https://github.com/feskov801/nocturne-ubuntu-widget/issues/new) · [Changelog](CHANGELOG.md)
 
-This is an independent community client. When reporting an issue, include Ubuntu and GNOME versions, X11 or Wayland, and steps to reproduce. Remove personal readings, hostnames, tokens and device codes.
+Include the widget, Ubuntu and GNOME versions, your session type (X11 or Wayland) and steps to reproduce. Remove personal readings, hostnames, tokens and device codes from screenshots and logs.
+
+For a pull request, run the tests above and use fictional readings for any UI examples. The [chart preview script](docs/preview.py) uses the same renderer as the widget.

@@ -105,3 +105,7 @@ Localization lives in `app/i18n.py`: English keys with one catalog per language,
 Include the widget, Ubuntu and GNOME versions, your session type (X11 or Wayland) and steps to reproduce. Remove personal readings, hostnames, tokens and device codes from screenshots and logs.
 
 For a pull request, run the tests above and use fictional readings for any UI examples. The [chart preview script](docs/preview.py) uses the same renderer as the widget.
+
+## License
+
+The [MIT License](LICENSE) allows anyone to use, modify and distribute the widget for free, including commercially. Keep the copyright and license notices with copies or substantial portions of the software.

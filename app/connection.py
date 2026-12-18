@@ -83,6 +83,10 @@ class AuthError(Exception):
     pass
 
 
+class MissingCredentials(AuthError):
+    """The keyring has no usable record yet. No server rejection occurred."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -111,7 +115,7 @@ class Client:
         headers = {
             "Accept": "application/json",
             "Cache-Control": "no-cache",
-            "User-Agent": "NocturneUbuntuWidget/0.2.1~dev1",
+            "User-Agent": "NocturneUbuntuWidget/0.2.1~dev2",
         }
         data = None
         if fields is not None:
@@ -214,7 +218,7 @@ class Client:
             raise AuthError(tr("Sign in again"))
         info = self.load()
         if not info.get("access"):
-            raise AuthError(tr("Sign in to Nocturne"))
+            raise MissingCredentials(tr("Sign in to Nocturne"))
         for attempt in range(2):
             if attempt or info["until"] < time.time() + 90:
                 info = self.renew(info, force=bool(attempt))
@@ -243,7 +247,7 @@ class Client:
             if fresh and (not force or current.get("access") != info.get("access")):
                 return current
             if not current.get("client") or not current.get("refresh"):
-                raise AuthError(tr("Sign in again"))
+                raise MissingCredentials(tr("Sign in again"))
             try:
                 res = self.request(
                     "/api/oauth/token",

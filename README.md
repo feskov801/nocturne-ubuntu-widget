@@ -66,6 +66,8 @@ Three sources are available in Settings:
 
 The colour, the drop's inner shape and the text labels repeat the same information, so it stays readable with impaired colour vision. The last applied thresholds are always shown in the menu.
 
+**Asked to sign in after a restart?** If the keyring has no saved login yet, the widget checks again every 30 seconds. Unlock the Ubuntu login keyring if prompted, then click **Refresh now** to check immediately. **Sign in again** after a rejected token requires a fresh approval.
+
 ## Reading the display
 
 <img src="docs/mgdl.png" width="308" alt="The same two-hour chart in mg/dL">

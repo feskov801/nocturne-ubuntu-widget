@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry an empty keyring lookup every 30 seconds after desktop login. Keep explicit server rejections separate.
+
 - Show a localized range label beside the trend arrow outside the selected band. Use solid drops with double chevrons for very low and very high readings.
 
 ## 0.2.0 — 2026-12-18

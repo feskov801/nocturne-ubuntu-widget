@@ -766,6 +766,39 @@ class ServerSwitch(unittest.TestCase):
         w.paint = Mock()
         return w
 
+    def test_autostart_recovers_when_keyring_appears(self):
+        import widget
+
+        w = self.make({"site": "https://example.org"})
+        w.sign_in = Mock()
+        w.client.request = Mock(return_value=[row()])
+        saved = {"client": "cid", "access": "saved", "refresh": "r", "until": 9e12}
+        w.client.load = Mock(side_effect=[{}, saved])
+        with patch.object(widget.threading, "Thread", side_effect=lambda target, **kw: Mock(start=target)), \
+                patch.object(widget.GLib, "idle_add", side_effect=lambda fn, *args: fn(*args)), \
+                patch.object(widget.time, "time", return_value=NOW) as clock:
+            w.busy = False
+            w.refresh()
+            self.assertTrue(w.needs_login)
+            self.assertEqual(w.next_refresh, NOW + 30)
+            w.client.request.assert_not_called()
+            clock.return_value = NOW + 31
+            w.last_tick = NOW + 30
+            w.next_sync = NOW + 120
+            widget.Widget.tick(w)
+            self.assertFalse(w.needs_login)
+            self.assertEqual(w.data[-1].mg, 108)
+            self.assertEqual(w.next_sync, 0)
+            w.sign_in.assert_not_called()
+            w.client.request.assert_called_once()
+            self.assertEqual(w.client.request.call_args.kwargs["token"], "saved")
+
+    def test_rejected_credentials_stop_automatic_requests(self):
+        w = self.make({"site": "https://example.org"})
+        w.received(w.client, [], False, "Sign in again", True)
+        self.assertTrue(w.needs_login)
+        self.assertEqual(w.next_refresh, float("inf"))
+
     def test_switch_clears_old_server_state(self):
         import widget as widget_mod
 

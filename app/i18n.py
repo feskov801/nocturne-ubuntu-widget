@@ -65,6 +65,7 @@ CATALOG = {
         "Double-click to connect Nocturne": "Двойной щелчок — подключить Nocturne",
         "Double-click to open Nocturne\nRight-click for options": "Двойной щелчок — открыть Nocturne\nПравая кнопка — меню",
         "Could not open browser": "Не открылся браузер",
+        "No saved sign-in yet. Retrying…": "Нет сохранённого входа. Повторяем…",
         "Keyring locked": "Связка ключей закрыта",
         "Opening Nocturne…": "Открываю Nocturne…",
         "Sign-in failed": "Вход не выполнен",

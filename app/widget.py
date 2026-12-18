@@ -420,6 +420,8 @@ class Widget:
                 rows = client.read_entries(window // 240 + 2 if full else 12)
                 samples = card.decode(rows, time.time())
                 GLib.idle_add(self.received, client, samples, full, "", False)
+            except connection.MissingCredentials as e:
+                GLib.idle_add(self.received, client, [], False, str(e), True, True)
             except connection.AuthError as e:
                 GLib.idle_add(self.received, client, [], False, str(e), True)
             except (ValueError, TypeError, KeyError):
@@ -438,14 +440,19 @@ class Widget:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def received(self, client, points, full, error, auth):
+    def received(self, client, points, full, error, auth, missing=False):
         if client is not self.client:
             return False
         now = time.time()
         self.busy = False
+        # A desktop autostart can beat the keyring. Recheck locally without
+        # opening a browser or retrying a server-rejected refresh token.
+        if missing and not self.start_login_if_needed:
+            error = tr("No saved sign-in yet. Retrying…")
+        if self.needs_login and not error:
+            self.next_sync = 0
         self.needs_login = auth
-        self.issue = error
-        self.next_refresh = float("inf") if auth else now + 30
+        self.next_refresh = float("inf") if auth and not missing else now + 30
         self.issue = translate_status(error)
         if not error:
             if full or not points:

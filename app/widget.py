@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import signal
 import threading
@@ -42,6 +43,7 @@ class Widget:
         self.stopped = False
         self.configuring = False
         self.start_login_if_needed = False
+        self.grant_rejected = False
         self.client = None
         self.cancel = threading.Event()
         # Threshold synchronisation: independent of the glucose poll, so a
@@ -322,6 +324,7 @@ class Widget:
         self.apply_pin()
         self.last_draw = None
         if changed:
+            self.grant_rejected = False
             self.client = connection.Client(site) if site else None
             self.data = []
             self.last_full = self.next_refresh = 0
@@ -359,6 +362,7 @@ class Widget:
             return
         self.cancel = cancel = threading.Event()
         client = self.client
+        recheck = not self.grant_rejected
         self.signing = True
         self.data = []
         self.issue = tr("Opening Nocturne…")
@@ -371,6 +375,7 @@ class Widget:
                         self.prompt, cancel, url, code
                     ),
                     cancel,
+                    recheck=recheck,
                 )
                 GLib.idle_add(self.signed, cancel, "")
             except connection.AuthError as e:
@@ -396,6 +401,8 @@ class Widget:
         self.signing = False
         self.issue = error
         self.needs_login = bool(error)
+        if not error:
+            self.grant_rejected = False
         self.next_refresh = time.time() + 30 if error else 0
         self.last_full = 0
         self.next_sync = 0
@@ -423,12 +430,16 @@ class Widget:
             except connection.MissingCredentials as e:
                 GLib.idle_add(self.received, client, [], False, str(e), True, True)
             except connection.AuthError as e:
-                GLib.idle_add(self.received, client, [], False, str(e), True)
+                rejected = isinstance(e, connection.GrantRejected)
+                if not rejected:
+                    logging.warning("widget-auth: unusable token response or credential save failed")
+                GLib.idle_add(self.received, client, [], False, str(e), True, False, rejected)
             except (ValueError, TypeError, KeyError):
                 GLib.idle_add(
                     self.received, client, [], False, tr("Invalid data"), False
                 )
             except GLib.Error:
+                logging.warning("widget-auth: keyring unavailable")
                 GLib.idle_add(
                     self.received, client, [], False, tr("Keyring locked"), False
                 )
@@ -440,13 +451,16 @@ class Widget:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def received(self, client, points, full, error, auth, missing=False):
+    def received(self, client, points, full, error, auth, missing=False, rejected=False):
         if client is not self.client:
             return False
         now = time.time()
         self.busy = False
         # A desktop autostart can beat the keyring. Recheck locally without
         # opening a browser or retrying a server-rejected refresh token.
+        self.grant_rejected = rejected
+        if missing and not self.needs_login:
+            logging.warning("widget-auth: no usable keyring record")
         if missing and not self.start_login_if_needed:
             error = tr("No saved sign-in yet. Retrying…")
         if self.needs_login and not error:
@@ -469,7 +483,7 @@ class Widget:
         self.paint()
         auto_login = self.start_login_if_needed
         self.start_login_if_needed = False
-        if auth and auto_login and not self.configuring:
+        if (missing or rejected) and auto_login and not self.configuring:
             self.sign_in()
         return False
 

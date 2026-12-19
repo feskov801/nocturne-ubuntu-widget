@@ -267,6 +267,37 @@ class Server(unittest.TestCase):
         ):
             self.assertEqual(connection.Client("https://example.org").load(), info)
 
+    def test_unlock_before_connect_skips_browser(self):
+        self.client.load.return_value = dict(client="c", access="a", refresh="r", until=0)
+        self.client.request.side_effect = [
+            {"access_token": "new", "refresh_token": "new-refresh"}, []
+        ]
+        show = Mock()
+        self.client.login(show, threading.Event())
+        show.assert_not_called()
+        self.assertEqual(self.client.request.call_count, 2)
+        self.assertEqual(self.client.save.call_args.args[0]["refresh"], "new-refresh")
+
+    def test_proxy_denial_does_not_replace_login(self):
+        self.client.load.return_value = dict(client="c", access="a", refresh="r", until=0)
+        self.client.request.side_effect = HTTPError("", 403, "", {}, io.BytesIO(b"<html>"))
+        show = Mock()
+        with self.assertLogs(level="WARNING"):
+            self.assertRaises(HTTPError, self.client.login, show, threading.Event())
+        show.assert_not_called()
+        self.client.save.assert_not_called()
+        self.client.request.assert_called_once()
+
+    def test_explicit_rejection_logs_only_safe_category(self):
+        self.client.load.return_value = dict(client="c", access="a", refresh="r", until=0)
+        body = b'{"error":"invalid_grant","error_description":"Refresh token has expired.","other":"secret"}'
+        self.client.request.side_effect = HTTPError("", 400, "", {}, io.BytesIO(body))
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertRaises(connection.GrantRejected, self.client.read_entries, 1)
+        self.assertIn("expired", logs.output[0])
+        self.assertNotIn("secret", str(logs.output))
+        self.client.request.assert_called_once()
+
     def test_device_authorization(self):
         pending = HTTPError(
             "", 400, "", {}, io.BytesIO(b'{"error":"authorization_pending"}')

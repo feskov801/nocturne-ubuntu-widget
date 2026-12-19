@@ -1,6 +1,7 @@
 """Nocturne OAuth device flow. Tokens stay in the user's login keyring."""
 
 import json
+import logging
 import math
 import re
 import threading
@@ -87,6 +88,33 @@ class MissingCredentials(AuthError):
     """The keyring has no usable record yet. No server rejection occurred."""
 
 
+class GrantRejected(AuthError):
+    """The authorization server explicitly refused the saved grant."""
+
+
+def refresh_failure(error):
+    # Never log a server-supplied string, URL, token or response body.
+    try:
+        body = json.loads(error.read(4096))
+    except (ValueError, TypeError):
+        body = None
+    code = body.get("error") if isinstance(body, dict) else None
+    if code == "invalid_grant":
+        reason = {
+            "Refresh token has expired.": "expired",
+            "Refresh token has been revoked.": "revoked",
+            "Authorization grant has been revoked.": "grant_revoked",
+            "Client ID does not match.": "client_mismatch",
+        }.get(str(body.get("error_description")), "invalid")
+        logging.warning("widget-auth: refresh rejected (%s)", reason)
+        raise GrantRejected(tr("Sign in again")) from None
+    if code in ("invalid_client", "unauthorized_client", "access_denied", "invalid_scope"):
+        logging.warning("widget-auth: OAuth client or scope denied")
+        raise GrantRejected(tr("Check permissions")) from None
+    logging.warning("widget-auth: token endpoint HTTP %d without definitive rejection", error.code)
+    raise error
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -115,7 +143,7 @@ class Client:
         headers = {
             "Accept": "application/json",
             "Cache-Control": "no-cache",
-            "User-Agent": "NocturneUbuntuWidget/0.2.1~dev2",
+            "User-Agent": "NocturneUbuntuWidget/0.2.1~dev3",
         }
         data = None
         if fields is not None:
@@ -227,7 +255,8 @@ class Client:
             except urllib.error.HTTPError as e:
                 if e.code not in (401, 403):
                     raise
-        raise AuthError(tr("Check glucose access"))
+        logging.warning("widget-auth: glucose API denied a refreshed token")
+        raise GrantRejected(tr("Check glucose access"))
 
     def renew(self, info, force=False):
         """Refresh the access token under the credential lock.
@@ -259,7 +288,7 @@ class Client:
                 )
             except urllib.error.HTTPError as e:
                 if e.code in (400, 401, 403):
-                    raise AuthError(tr("Sign in again")) from None
+                    refresh_failure(e)
                 raise
             return self.store_tokens(current["client"], res, current["refresh"])
 
@@ -276,7 +305,19 @@ class Client:
             lambda token: self.request("/api/v4/current-therapy-state", token=token)
         )
 
-    def login(self, show, cancel):
+    def login(self, show, cancel, *, recheck=True):
+        # The keyring may have unlocked between the last poll and the click.
+        # Probe once before requesting a new device code. Never retry a known
+        # rejected grant or turn a network outage into a fresh registration.
+        if recheck:
+            try:
+                self.read_entries(1)
+            except (MissingCredentials, GrantRejected):
+                pass
+            else:
+                return
+        if cancel.is_set():
+            return
         cid = self.load().get("client")
         if not cid:
             reg = self.request(

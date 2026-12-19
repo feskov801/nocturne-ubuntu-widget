@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recheck saved access before browser approval. Distinguish explicit OAuth failures from temporary HTTP errors and log only diagnostic categories under `widget-auth:`.
+
 - Retry an empty keyring lookup every 30 seconds after desktop login. Keep explicit server rejections separate.
 
 - Show a localized range label beside the trend arrow outside the selected band. Use solid drops with double chevrons for very low and very high readings.
